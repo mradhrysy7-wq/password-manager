@@ -3,19 +3,19 @@
 @tailwind utilities;
 
 :root {
-  --bg: #0B141C;
-  --card: #152432;
-  --text: #A3B5BC;
-  --heading: #F1F5F9;
-  --ibg: #0F1D28;
-  --ibr: #374D5E;
-  --itxt: #F8FAFC;
+  --bg: #06141B;
+  --card: #11212D;
+  --text: #9BA8AB;
+  --heading: #CCD0CF;
+  --ibg: #0a1922;
+  --ibr: #253745;
+  --itxt: #CCD0CF;
   --btn: #10B981;
   --bth: #059669;
-  --brd: #283C4C;
+  --brd: #253745;
   --danger: #EF4444;
-  --info: #0284C7;
-  --muted: #82949E;
+  --info: #38BDF8;
+  --muted: #9BA8AB;
   --accent: #38BDF8;
 }
 
@@ -70,7 +70,7 @@ a {
 
 /* Nav */
 .site-nav {
-  background: rgba(14, 25, 35, 0.92);
+  background: rgba(6, 20, 27, 0.94);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--brd);
@@ -226,9 +226,9 @@ a {
 /* بطاقة إضافة حساب الشفافة بتأثير عصري وجذاب */
 .card-add-account,
 .card-transparent {
-  background: rgba(21, 36, 50, 0.45) !important;
+  background: rgba(17, 33, 45, 0.55) !important;
   border: 1px solid rgba(74, 92, 106, 0.45) !important;
-  box-shadow: 0 10px 30px rgba(6, 20, 27, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(204, 208, 207, 0.08) !important;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -301,10 +301,10 @@ a {
 
 /* بطاقة الحسابات المحفوظة بتدرج أنيق ومتناسق مع باليتة الموقع */
 .card-saved-accounts {
-  background: linear-gradient(180deg, #162838 0%, #101F2C 100%) !important;
-  border: 1px solid #2B4254 !important;
+  background: linear-gradient(180deg, #11212D 0%, #0c1822 100%) !important;
+  border: 1px solid #253745 !important;
   border-top: 3px solid #38BDF8 !important;
-  box-shadow: 0 12px 32px -4px rgba(6, 20, 27, 0.65), 0 0 0 1px rgba(155, 168, 171, 0.08) !important;
+  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(155, 168, 171, 0.08) !important;
   border-radius: 14px;
 }
 
@@ -357,28 +357,28 @@ a {
 }
 
 .card-saved-accounts table th {
-  background: #182C3D;
-  color: #F1F5F9;
+  background: #11212D;
+  color: #CCD0CF;
   font-size: 13px;
   font-weight: 700;
-  border-bottom: 2px solid #2B4254;
+  border-bottom: 2px solid #253745;
   padding: 13px 14px;
 }
 
 .card-saved-accounts table td {
-  background: #12212E;
-  color: #F1F5F9;
-  border-bottom: 1px solid rgba(74, 92, 106, 0.25);
+  background: #0d1a24;
+  color: #CCD0CF;
+  border-bottom: 1px solid rgba(37, 55, 69, 0.4);
   padding: 13px 14px;
   transition: background 0.15s ease;
 }
 
 .card-saved-accounts table tbody tr:nth-child(even) td {
-  background: #0E1A25;
+  background: #081219;
 }
 
 .card-saved-accounts table tbody tr:hover td {
-  background: #1B3144;
+  background: #152634;
 }
 
 .card-saved-accounts .pw-badge,
@@ -928,6 +928,65 @@ tr:last-child td {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 20px;
+}
+
+/* شريط أفقي للمقالات (شريط واحد متحرك وسلس) */
+.articles-strip {
+  display: flex;
+  gap: 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 2px 16px;
+  margin: 0 -2px;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: var(--brd) transparent;
+}
+
+.articles-strip::-webkit-scrollbar {
+  height: 6px;
+}
+
+.articles-strip::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 999px;
+}
+
+.articles-strip::-webkit-scrollbar-thumb {
+  background: var(--brd);
+  border-radius: 999px;
+}
+
+.articles-strip::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
+.articles-strip .blog-card {
+  flex: 0 0 290px;
+  width: 290px;
+  min-width: 290px;
+  max-width: 320px;
+  scroll-snap-align: start;
+  height: auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+@media (max-width: 640px) {
+  .articles-strip {
+    gap: 12px;
+    padding-bottom: 12px;
+  }
+  .articles-strip .blog-card {
+    flex: 0 0 78vw;
+    width: 78vw;
+    min-width: 250px;
+    max-width: 295px;
+  }
 }
 
 .blog-card {

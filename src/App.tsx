@@ -1017,22 +1017,24 @@ export const LandingHomeExtraSections: React.FC<{
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
-          {ARTICLES.slice(0, 3).map(art => (
+        <div className="articles-strip">
+          {ARTICLES.map(art => (
             <article
               key={art.slug}
               className="blog-card"
               onClick={() => onNavigate({ view: 'article', slug: art.slug })}
               style={{ cursor: 'pointer', padding: '20px' }}
             >
-              <div className="blog-cat">{art.cat}</div>
-              <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', margin: '8px 0' }}>
-                {art.title}
-              </h3>
-              <p style={{ fontSize: '13px', color: 'var(--text)', marginBottom: '12px', lineHeight: 1.5 }}>
-                {art.desc}
-              </p>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: 'var(--muted)' }}>
+              <div>
+                <div className="blog-cat">{art.cat}</div>
+                <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', margin: '8px 0 6px', lineHeight: 1.4 }}>
+                  {art.title}
+                </h3>
+                <p style={{ fontSize: '13px', color: 'var(--muted)', marginBottom: '12px', lineHeight: 1.6 }}>
+                  {art.desc}
+                </p>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.06)', fontSize: '12px', color: 'var(--muted)' }}>
                 <span>🕐 {art.readTime}</span>
                 <span className="blog-link" style={{ fontWeight: 700 }}>اقرأ المقال ◀</span>
               </div>
@@ -1457,23 +1459,37 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              <section>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                  <h2 style={{ fontSize: '18px', color: 'var(--heading)', fontWeight: 700 }}>
-                    📖 آخر مقالات الأمن الرقمي
-                  </h2>
+              <section style={{ marginTop: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <h2 style={{ fontSize: '18px', color: 'var(--heading)', fontWeight: 700, margin: 0 }}>
+                      📖 آخر مقالات الأمن الرقمي
+                    </h2>
+                    <span style={{ fontSize: '11px', background: 'rgba(56, 189, 248, 0.12)', color: 'var(--accent)', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
+                      تمرير أفقي ↔
+                    </span>
+                  </div>
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => setViewState({ view: 'blog' })}>
                     عرض جميع المقالات
                   </button>
                 </div>
-                <div className="blog-grid">
-                  {ARTICLES.slice(0, 3).map(art => (
-                    <div key={art.slug} className="blog-card" onClick={() => setViewState({ view: 'article', slug: art.slug })}>
-                      <div className="blog-cat">{art.cat}</div>
-                      <h2>{art.title}</h2>
-                      <p>{art.desc}</p>
-                      <span className="blog-link">اقرأ المقال ◀</span>
-                    </div>
+                <div className="articles-strip">
+                  {ARTICLES.map(art => (
+                    <article key={art.slug} className="blog-card" onClick={() => setViewState({ view: 'article', slug: art.slug })}>
+                      <div>
+                        <div className="blog-cat">{art.cat}</div>
+                        <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', margin: '8px 0 6px', lineHeight: 1.4 }}>
+                          {art.title}
+                        </h2>
+                        <p style={{ fontSize: '13px', color: 'var(--muted)', lineHeight: 1.6, marginBottom: '12px' }}>
+                          {art.desc}
+                        </p>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.06)', fontSize: '12px', color: 'var(--muted)' }}>
+                        <span>🕐 {art.readTime}</span>
+                        <span className="blog-link" style={{ fontWeight: 700 }}>اقرأ المقال ◀</span>
+                      </div>
+                    </article>
                   ))}
                 </div>
               </section>
@@ -1574,6 +1590,27 @@ export const App: React.FC = () => {
 
         {viewState.view === 'blog' && (
           <main className="wrap">
+            <div style={{ marginBottom: '16px' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setViewState({ view: 'home' })}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  fontWeight: 700,
+                  padding: '8px 16px',
+                  background: 'var(--card)',
+                  border: '1px solid var(--brd)',
+                  borderRadius: '10px'
+                }}
+              >
+                <span style={{ fontSize: '16px' }}>➜</span>
+                <span>العودة للرئيسية</span>
+              </button>
+            </div>
+
             <header style={{ textAlign: 'center', marginBottom: '32px' }}>
               <span className="badge">✍️ المدونة</span>
               <h1 style={{ fontSize: '30px', color: 'var(--heading)', fontWeight: 900, marginTop: '10px' }}>
@@ -1777,9 +1814,42 @@ function CategoryViewContainer({
 
   return (
     <main className="wrap">
-      <nav className="breadcrumb">
-        <button type="button" onClick={() => onNavigate({ view: 'home' })}>الرئيسية</button> › <span>{catName}</span>
-      </nav>
+      {/* شريط العودة والتنقل العلوي */}
+      <div style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '20px',
+        flexWrap: 'wrap',
+        gap: '12px'
+      }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'home' })}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontSize: '14px',
+            fontWeight: 700,
+            padding: '9px 18px',
+            background: 'var(--card)',
+            border: '1px solid var(--brd)',
+            borderRadius: '10px',
+            color: 'var(--heading)',
+            boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+          }}
+          title="العودة إلى الصفحة الرئيسية والأقسام"
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة للرئيسية</span>
+        </button>
+
+        <nav className="breadcrumb" style={{ margin: 0, padding: 0 }}>
+          <button type="button" onClick={() => onNavigate({ view: 'home' })}>الرئيسية</button> › <span>{catName}</span>
+        </nav>
+      </div>
 
       <div className="card card-add-account" style={{ marginBottom: '20px' }}>
         <h1 className="card-title">➕ إضافة حساب جديد في {catName}</h1>
@@ -2000,11 +2070,35 @@ function CategoryViewContainer({
                       </button>
                     </td>
                   </tr>
-                ))
-              )}
+                );
+              })
+            )}
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* خيار العودة أسفل الصفحة */}
+      <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'center' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'home' })}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontSize: '14px',
+            fontWeight: 700,
+            padding: '10px 24px',
+            borderRadius: '10px',
+            border: '1px solid var(--brd)',
+            background: 'var(--card)'
+          }}
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة للرئيسية</span>
+        </button>
       </div>
 
       {pwModal && (
@@ -2094,22 +2188,68 @@ function EditViewContainer({
   const [appUsername, setAppUsername] = useState(account?.appUsername || '');
   const [email, setEmail] = useState(account?.email || '');
   const [password, setPassword] = useState('');
+  const [remind6Months, setRemind6Months] = useState<boolean>(account?.remind6Months ?? false);
 
   useEffect(() => {
     if (account) {
       decryptPassword(account.encryptedPassword).then(p => setPassword(p));
+      setRemind6Months(account.remind6Months ?? false);
     }
   }, [account]);
 
   if (!account) return <main className="wrap"><div className="card"><p>الحساب غير موجود.</p></div></main>;
 
+  const ageInfo = checkPasswordAge(account.passwordUpdatedAt || account.createdAt);
+
   return (
-    <main className="wrap" style={{ display: 'flex', justifyContent: 'center' }}>
-      <div className="card" style={{ width: 'min(460px, 100%)' }}>
+    <main className="wrap" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div style={{ width: 'min(480px, 100%)', marginBottom: '16px' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'category', category: account.accountType })}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            padding: '8px 16px',
+            background: 'var(--card)',
+            border: '1px solid var(--brd)',
+            borderRadius: '10px'
+          }}
+          title="العودة إلى قائمة حسابات القسم"
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة للقسم</span>
+        </button>
+      </div>
+
+      <div className="card" style={{ width: 'min(480px, 100%)' }}>
         <h1 className="card-title">✏️ تعديل البيانات</h1>
+
+        {ageInfo.isOlderThan6Months && (
+          <div style={{
+            background: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            borderRadius: '10px',
+            padding: '12px 14px',
+            marginBottom: '18px',
+            fontSize: '13px',
+            color: '#fca5a5',
+            lineHeight: 1.6,
+          }}>
+            <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+              <span>⚠️</span>
+              <span>تنبيه أمان: مضى أكثر من 6 أشهر على كلمة المرور!</span>
+            </div>
+            مرّت قرابة <strong>{ageInfo.ageMonths} أشهر</strong> على تعيين كلمة المرور الحالية. لحماية حسابك من الاختراق أو التسريب، يُنصح بتغييرها الآن واستخدام مولّد كلمات المرور أدناه.
+          </div>
+        )}
+
         <form onSubmit={async e => {
           e.preventDefault();
-          await onUpdateAccount(accountId, { appName, appUsername, email, password });
+          await onUpdateAccount(accountId, { appName, appUsername, email, password, remind6Months });
           onNavigate({ view: 'category', category: account.accountType });
         }}>
           {account.accountType !== 'بريد' && (
@@ -2127,7 +2267,31 @@ function EditViewContainer({
             <input type="text" value={password} onChange={e => setPassword(e.target.value)} required />
           </div>
           <PasswordGeneratorUtility onApplyPassword={pwd => setPassword(pwd)} />
-          <button type="submit" className="btn btn-primary btn-block">حفظ التعديلات</button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', margin: '16px 0', padding: '10px 12px', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--brd)' }}>
+            <input
+              type="checkbox"
+              id="editRemind6Months"
+              checked={remind6Months}
+              onChange={e => setRemind6Months(e.target.checked)}
+              style={{ width: '18px', height: '18px', accentColor: '#10b981', cursor: 'pointer' }}
+            />
+            <label htmlFor="editRemind6Months" style={{ margin: 0, fontSize: '13px', color: 'var(--txt)', cursor: 'pointer', userSelect: 'none' }}>
+              ⏰ تفعيل تنبيه إذا مر على كلمة المرور أكثر من 6 أشهر
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+            <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>حفظ التعديلات</button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => onNavigate({ view: 'category', category: account.accountType })}
+              style={{ border: '1px solid var(--brd)' }}
+            >
+              إلغاء والعودة
+            </button>
+          </div>
         </form>
       </div>
     </main>
@@ -2142,6 +2306,27 @@ function SettingsViewContainer({
 }: any) {
   return (
     <main className="wrap-narrow">
+      <div style={{ marginBottom: '16px' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'home' })}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            padding: '8px 16px',
+            background: 'var(--card)',
+            border: '1px solid var(--brd)',
+            borderRadius: '10px'
+          }}
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة للرئيسية</span>
+        </button>
+      </div>
+
       <div className="card">
         <h2 className="card-title">👤 المستخدم الحالي: {currentUser.username}</h2>
         <div style={{ marginTop: '20px' }}>
@@ -2154,9 +2339,30 @@ function SettingsViewContainer({
   );
 }
 
-function AdminViewContainer({ users, accounts }: any) {
+function AdminViewContainer({ users, accounts, onNavigate }: any) {
   return (
     <main className="wrap">
+      <div style={{ marginBottom: '16px' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'home' })}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            padding: '8px 16px',
+            background: 'var(--card)',
+            border: '1px solid var(--brd)',
+            borderRadius: '10px'
+          }}
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة للرئيسية</span>
+        </button>
+      </div>
+
       <div className="card">
         <h1 className="card-title">👥 لوحة المشرف</h1>
         <div className="tbl-wrap">
@@ -2176,12 +2382,88 @@ function AdminViewContainer({ users, accounts }: any) {
 
 function ArticleViewContainer({ slug, onNavigate }: { slug: string; onNavigate: (v: ViewState) => void }) {
   const art = ARTICLES.find(a => a.slug === slug);
-  if (!art) return <main className="wrap"><div className="card"><p>المقال غير موجود.</p></div></main>;
+  if (!art) {
+    return (
+      <main className="wrap-narrow">
+        <div className="card" style={{ textAlign: 'center', padding: '36px 20px' }}>
+          <p style={{ fontSize: '16px', color: 'var(--muted)', marginBottom: '18px' }}>المقال غير موجود أو تم نقله.</p>
+          <button type="button" className="btn btn-primary" onClick={() => onNavigate({ view: 'home' })}>
+            ➜ العودة للرئيسية
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="wrap-narrow">
+      {/* شريط أزرار العودة بالأعلى */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'home' })}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 700, padding: '8px 16px', borderRadius: '10px' }}
+          title="العودة إلى الصفحة الرئيسية"
+        >
+          <span style={{ fontSize: '16px' }}>➜</span>
+          <span>العودة</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => onNavigate({ view: 'blog' })}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '8px 14px' }}
+          title="عرض قائمة كافة المقالات"
+        >
+          <span>📚 قائمة المقالات</span>
+        </button>
+      </div>
+
       <article className="card">
-        <h1 style={{ fontSize: '24px', fontWeight: 900, marginBottom: '12px' }}>{art.title}</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', flexWrap: 'wrap' }}>
+          <span className="badge" style={{ margin: 0 }}>{art.cat}</span>
+          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>🕐 {art.readTime}</span>
+          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>📅 {art.date}</span>
+        </div>
+
+        <h1 style={{ fontSize: '24px', fontWeight: 900, marginBottom: '18px', color: 'var(--heading)', lineHeight: 1.4 }}>
+          {art.title}
+        </h1>
+
         <div className="article-body" dangerouslySetInnerHTML={{ __html: art.body }} />
+
+        {/* خيار العودة في أسفل المقال */}
+        <div style={{
+          marginTop: '36px',
+          paddingTop: '20px',
+          borderTop: '1px solid var(--brd)',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '12px'
+        }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => onNavigate({ view: 'home' })}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 20px', fontWeight: 700 }}
+          >
+            <span>➜</span>
+            <span>العودة للرئيسية</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => onNavigate({ view: 'blog' })}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '10px 16px' }}
+          >
+            <span>📚 تصفح المزيد من المقالات</span>
+          </button>
+        </div>
       </article>
     </main>
   );
