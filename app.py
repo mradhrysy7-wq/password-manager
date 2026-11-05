@@ -319,11 +319,6 @@ def index():
         </section>
 
         <div class="wrap" style="padding-top:0;">
-            <!-- AdSense Box -->
-            <div class="ad-wrap" aria-label="إعلان" role="region">
-                <div style="opacity:0.6;font-size:13px;">📢 مساحة إعلانية متوافقة مع Google AdSense</div>
-            </div>
-
             <!-- Welcome Card -->
             <section class="card welcome-panel">
                 <span class="badge">مرحباً بك</span>

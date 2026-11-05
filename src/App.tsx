@@ -456,13 +456,7 @@ export const ARTICLES: BlogPost[] = [
 // ==========================================
 // 5. REUSABLE UI COMPONENTS
 // ==========================================
-export const AdUnit: React.FC<{ slot?: string }> = () => (
-  <div className="ad-wrap" aria-label="إعلان" role="region">
-    <div style={{ opacity: 0.6, fontSize: '13px' }}>
-      📢 مساحة إعلانية متوافقة مع Google AdSense
-    </div>
-  </div>
-);
+export const AdUnit: React.FC<{ slot?: string }> = () => null;
 
 export const PasswordGeneratorUtility: React.FC<{
   onApplyPassword: (password: string) => void;
@@ -1502,7 +1496,6 @@ export const App: React.FC = () => {
                 <p>نظّم بيانات حساباتك في مكان واحد، مع تشفير كلمات المرور وإمكانية استعادتها وتوليد كلمات مرور قوية.</p>
               </section>
               <div className="wrap" style={{ paddingTop: 0 }}>
-                <AdUnit />
                 <section className="card welcome-panel">
                   <span className="badge">مرحباً بك</span>
                   <h2>👋 أهلاً بك في مدير الحسابات الشامل</h2>
