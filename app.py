@@ -69,21 +69,73 @@ def init_db():
             app_username TEXT,
             email TEXT,
             password TEXT,
+            app_url TEXT,
             FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
         )""")
+    # Ensure app_url column exists for backward compatibility
+    try:
+        c.execute("ALTER TABLE app_accounts ADD COLUMN app_url TEXT")
+    except Exception:
+        pass
     conn.commit()
     conn.close()
 
 init_db()
 
+def make_token(user_id: int, username: str) -> str:
+    payload = json.dumps({'uid': user_id, 'u': username, 't': int(time.time())})
+    return cipher_suite.encrypt(payload.encode()).decode()
+
+def parse_token(token: str):
+    if not token:
+        return None
+    try:
+        data = json.loads(cipher_suite.decrypt(token.encode()).decode())
+        # Token valid for 30 days
+        if time.time() - data.get('t', 0) > 30 * 86400:
+            return None
+        return data
+    except Exception:
+        return None
+
+def get_current_user_from_req():
+    auth = request.headers.get('Authorization', '')
+    if auth.startswith('Bearer '):
+        token = auth.split(' ', 1)[1].strip()
+        parsed = parse_token(token)
+        if parsed and 'uid' in parsed:
+            conn = get_db()
+            user = conn.execute('SELECT id, username, email FROM users WHERE id=?', (parsed['uid'],)).fetchone()
+            conn.close()
+            if user:
+                return {'id': user[0], 'username': user[1], 'email': user[2]}
+    if 'user_id' in session:
+        conn = get_db()
+        user = conn.execute('SELECT id, username, email FROM users WHERE id=?', (session['user_id'],)).fetchone()
+        conn.close()
+        if user:
+            return {'id': user[0], 'username': user[1], 'email': user[2]}
+    return None
+
 @app.before_request
 def session_guard():
+    if request.path.startswith('/api/') or request.method == 'OPTIONS':
+        return None
     if 'user_id' in session:
         now = time.time()
         if now - session.get('last_active', now) > 900:
             session.clear()
             return redirect('/')
         session['last_active'] = now
+
+@app.after_request
+def add_cors_headers(response):
+    if request.path.startswith('/api/'):
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
+        response.headers['Access-Control-Max-Age'] = '86400'
+    return response
 
 BASE_CSS = """
 <style>
@@ -1025,9 +1077,272 @@ def delete_account():
     conn.commit()
     conn.close()
     session.clear()
-    return redirect('/')
+# ==========================================
+# BROWSER EXTENSION REST API (AUTOFILL & AUTO-SAVE)
+# ==========================================
+
+@app.route('/api/<path:path>', methods=['OPTIONS'])
+@app.route('/api/', methods=['OPTIONS'])
+def api_options(path=''):
+    return ('', 204)
+
+@app.route('/api/extension/status', methods=['GET'])
+def api_extension_status():
+    user = get_current_user_from_req()
+    return jsonify({
+        'status': 'online',
+        'site_name': SITE_NAME,
+        'authenticated': bool(user),
+        'user': user,
+        'time': int(time.time())
+    })
+
+@app.route('/api/extension/login', methods=['POST'])
+def api_extension_login():
+    data = request.get_json(silent=True) or request.form.to_dict()
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+    if not username or not password:
+        return jsonify({'success': False, 'error': 'يرجى إدخال اسم المستخدم وكلمة المرور'}), 400
+
+    conn = get_db()
+    user = conn.execute('SELECT id, username, password_hash, email FROM users WHERE lower(username)=lower(?)', (username,)).fetchone()
+    conn.close()
+
+    if user and check_password_hash(user[2], password):
+        token = make_token(user[0], user[1])
+        return jsonify({
+            'success': True,
+            'token': token,
+            'user': {
+                'id': user[0],
+                'username': user[1],
+                'email': user[3] or ''
+            },
+            'message': 'تم تسجيل الدخول بنجاح'
+        })
+
+    return jsonify({'success': False, 'error': 'اسم المستخدم أو كلمة المرور غير صحيحة'}), 401
+
+@app.route('/api/extension/verify', methods=['GET'])
+def api_extension_verify():
+    user = get_current_user_from_req()
+    if not user:
+        return jsonify({'success': False, 'error': 'غير مسجل الدخول أو انتهت الجلسة'}), 401
+    return jsonify({'success': True, 'user': user})
+
+def extract_domain(url: str) -> str:
+    if not url:
+        return ''
+    url_lower = url.lower().strip()
+    if '://' in url_lower:
+        url_lower = url_lower.split('://', 1)[1]
+    url_lower = url_lower.split('/', 1)[0].split(':', 1)[0]
+    if url_lower.startswith('www.'):
+        url_lower = url_lower[4:]
+    return url_lower
+
+@app.route('/api/extension/match', methods=['GET'])
+def api_extension_match():
+    user = get_current_user_from_req()
+    if not user:
+        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
+
+    raw_url = request.args.get('url', '')
+    domain = extract_domain(raw_url) or request.args.get('domain', '').lower().strip()
+
+    conn = get_db()
+    # Check if app_url column exists in app_accounts
+    cursor = conn.execute("PRAGMA table_info(app_accounts)")
+    cols = [c[1] for c in cursor.fetchall()]
+    has_app_url = 'app_url' in cols
+
+    if has_app_url:
+        rows = conn.execute(
+            'SELECT id, app_name, account_type, app_username, email, password, app_url FROM app_accounts WHERE user_id=?',
+            (user['id'],)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            'SELECT id, app_name, account_type, app_username, email, password, NULL as app_url FROM app_accounts WHERE user_id=?',
+            (user['id'],)
+        ).fetchall()
+    conn.close()
+
+    results = []
+    domain_core = domain.split('.')[0] if '.' in domain else domain
+
+    for r in rows:
+        acc_id, app_name, acc_type, app_uname, email, enc_pass, app_url = r
+        plain_pass = decrypt_password(enc_pass)
+        name_str = (app_name or '').lower()
+        url_str = (app_url or '').lower()
+
+        # Score matching
+        is_match = False
+        if not domain:
+            is_match = True
+        elif domain in url_str or url_str in domain:
+            is_match = True
+        elif domain in name_str or (domain_core and len(domain_core) >= 3 and domain_core in name_str):
+            is_match = True
+
+        if is_match:
+            results.append({
+                'id': acc_id,
+                'app_name': app_name or domain or 'حساب محفوظ',
+                'account_type': acc_type or 'موقع',
+                'app_username': app_uname or '',
+                'email': email or '',
+                'password': plain_pass,
+                'app_url': app_url or ''
+            })
+
+    return jsonify({
+        'success': True,
+        'domain': domain,
+        'matches_count': len(results),
+        'accounts': results
+    })
+
+@app.route('/api/extension/accounts', methods=['GET'])
+def api_extension_accounts():
+    user = get_current_user_from_req()
+    if not user:
+        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
+
+    q = (request.args.get('q') or '').lower().strip()
+    conn = get_db()
+    cursor = conn.execute("PRAGMA table_info(app_accounts)")
+    cols = [c[1] for c in cursor.fetchall()]
+    has_app_url = 'app_url' in cols
+
+    if has_app_url:
+        rows = conn.execute(
+            'SELECT id, app_name, account_type, app_username, email, password, app_url FROM app_accounts WHERE user_id=? ORDER BY id DESC',
+            (user['id'],)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            'SELECT id, app_name, account_type, app_username, email, password, NULL FROM app_accounts WHERE user_id=? ORDER BY id DESC',
+            (user['id'],)
+        ).fetchall()
+    conn.close()
+
+    accounts = []
+    for r in rows:
+        acc_id, app_name, acc_type, app_uname, email, enc_pass, app_url = r
+        name_str = (app_name or '').lower()
+        uname_str = (app_uname or '').lower()
+        email_str = (email or '').lower()
+
+        if q and q not in name_str and q not in uname_str and q not in email_str:
+            continue
+
+        accounts.append({
+            'id': acc_id,
+            'app_name': app_name or 'بدون اسم',
+            'account_type': acc_type or 'موقع',
+            'app_username': app_uname or '',
+            'email': email or '',
+            'password': decrypt_password(enc_pass),
+            'app_url': app_url or ''
+        })
+
+    return jsonify({
+        'success': True,
+        'count': len(accounts),
+        'accounts': accounts
+    })
+
+@app.route('/api/extension/save', methods=['POST'])
+def api_extension_save():
+    user = get_current_user_from_req()
+    if not user:
+        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
+
+    data = request.get_json(silent=True) or request.form.to_dict()
+    app_name = (data.get('app_name') or '').strip()
+    raw_url = (data.get('url') or '').strip()
+    app_username = (data.get('app_username') or '').strip()
+    email = (data.get('email') or '').strip()
+    password = (data.get('password') or '').strip()
+    account_type = (data.get('account_type') or 'موقع').strip()
+
+    if not password:
+        return jsonify({'success': False, 'error': 'كلمة المرور مطلوبة'}), 400
+
+    domain = extract_domain(raw_url)
+    if not app_name:
+        app_name = domain.capitalize() if domain else 'موقع غير معروف'
+
+    enc_pass = encrypt_password(password)
+
+    conn = get_db()
+    # Check if this user already has an account with same app_name/url and username/email
+    cursor = conn.execute("PRAGMA table_info(app_accounts)")
+    cols = [c[1] for c in cursor.fetchall()]
+    has_app_url = 'app_url' in cols
+
+    existing = None
+    if app_username or email:
+        existing = conn.execute("""
+            SELECT id FROM app_accounts 
+            WHERE user_id=? AND (lower(app_name)=lower(?) OR (app_url IS NOT NULL AND lower(app_url)=lower(?)))
+            AND (
+                (app_username IS NOT NULL AND lower(app_username)=lower(?))
+                OR (email IS NOT NULL AND lower(email)=lower(?))
+            )
+        """, (user['id'], app_name, raw_url, app_username or '', email or '')).fetchone()
+
+    if existing:
+        acc_id = existing[0]
+        if has_app_url:
+            conn.execute("""
+                UPDATE app_accounts 
+                SET password=?, app_username=?, email=?, app_url=?, app_name=?
+                WHERE id=? AND user_id=?
+            """, (enc_pass, app_username, email, raw_url, app_name, acc_id, user['id']))
+        else:
+            conn.execute("""
+                UPDATE app_accounts 
+                SET password=?, app_username=?, email=?, app_name=?
+                WHERE id=? AND user_id=?
+            """, (enc_pass, app_username, email, app_name, acc_id, user['id']))
+        conn.commit()
+        conn.close()
+        return jsonify({
+            'success': True,
+            'action': 'updated',
+            'id': acc_id,
+            'app_name': app_name,
+            'message': f'تم تحديث كلمة المرور لـ {app_name} بنجاح ✅'
+        })
+    else:
+        if has_app_url:
+            cur = conn.execute("""
+                INSERT INTO app_accounts (user_id, account_type, app_name, app_username, email, password, app_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (user['id'], account_type, app_name, app_username, email, enc_pass, raw_url))
+        else:
+            cur = conn.execute("""
+                INSERT INTO app_accounts (user_id, account_type, app_name, app_username, email, password)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (user['id'], account_type, app_name, app_username, email, enc_pass))
+        new_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+        return jsonify({
+            'success': True,
+            'action': 'created',
+            'id': new_id,
+            'app_name': app_name,
+            'message': f'تم حفظ بيانات الدخول لـ {app_name} بنجاح في مدير الحسابات الشامل 🔐'
+        })
+
 @app.route('/robots.txt')
 def robots():
     return "User-agent: *\nAllow: /\n", 200, {'Content-Type': 'text/plain; charset=utf-8'}
+
 if __name__ == '__main__':
     app.run(debug=True)

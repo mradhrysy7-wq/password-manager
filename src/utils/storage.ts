@@ -134,3 +134,52 @@ export async function seedInitialDataIfNeeded(): Promise<void> {
     saveAccounts(sampleAccounts);
   }
 }
+
+const MESSAGES_KEY = 'pwm_contact_messages_v1';
+
+export function getContactMessages(): import('../types').ContactMessage[] {
+  try {
+    const raw = localStorage.getItem(MESSAGES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveContactMessages(msgs: import('../types').ContactMessage[]): void {
+  try {
+    localStorage.setItem(MESSAGES_KEY, JSON.stringify(msgs));
+  } catch (e) {
+    console.error('Failed to save contact messages', e);
+  }
+}
+
+export function addContactMessage(msg: {
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  category?: string;
+}): import('../types').ContactMessage {
+  const messages = getContactMessages();
+  const newMsg: import('../types').ContactMessage = {
+    ...msg,
+    id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+    createdAt: new Date().toISOString(),
+    read: false,
+  };
+  messages.unshift(newMsg);
+  saveContactMessages(messages);
+  return newMsg;
+}
+
+export function deleteContactMessage(id: string): void {
+  const messages = getContactMessages().filter(m => m.id !== id);
+  saveContactMessages(messages);
+}
+
+export function markContactMessageAsRead(id: string): void {
+  const messages = getContactMessages().map(m => (m.id === id ? { ...m, read: true } : m));
+  saveContactMessages(messages);
+}
+

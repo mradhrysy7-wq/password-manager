@@ -17,6 +17,9 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
         <button type="button" onClick={() => onNavigate({ view: 'blog' })}>
           المدونة
         </button>
+        <button type="button" onClick={() => onNavigate({ view: 'extension' })}>
+          🧩 إضافة المتصفح
+        </button>
         <button type="button" onClick={() => onNavigate({ view: 'about' })}>
           عن الموقع
         </button>

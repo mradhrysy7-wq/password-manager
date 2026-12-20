@@ -41,10 +41,23 @@ export type ViewState =
   | { view: 'about' }
   | { view: 'privacy' }
   | { view: 'terms' }
-  | { view: 'contact' };
+  | { view: 'contact' }
+  | { view: 'extension' };
 
 export interface FlashMessage {
   id: string;
   type: 'success' | 'error' | 'info';
   text: string;
 }
+
+export interface ContactMessage {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  category?: string;
+  createdAt: string;
+  read?: boolean;
+}
+

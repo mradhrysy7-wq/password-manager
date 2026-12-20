@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مدير الحسابات الشامل</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="pop-header">
+    <div class="pop-brand">
+      <div class="pop-logo">🔐</div>
+      <div class="pop-brand-text">
+        <h1 class="pop-title">مدير الحسابات الشامل</h1>
+        <div class="pop-status" id="popServerStatus">
+          <span class="status-dot"></span>
+          <span id="popStatusLabel">جاري التحقق...</span>
+        </div>
+      </div>
+    </div>
+    <div id="popUserAction"></div>
+  </header>
+
+  <!-- Login View (shown if not logged in) -->
+  <div id="popLoginView" class="pop-view hidden">
+    <div class="pop-login-card">
+      <div class="login-intro">
+        <h2>🔑 تسجيل الدخول لخزنتك</h2>
+        <p>أدخل بيانات حسابك في مدير الحسابات للوصول إلى كلمات المرور وميزات التعبئة التلقائية.</p>
+      </div>
+
+      <form id="popLoginForm">
+        <div class="pop-form-group">
+          <label>اسم المستخدم</label>
+          <input type="text" id="popUsername" placeholder="مثال: morad" required autocomplete="username">
+        </div>
+        <div class="pop-form-group">
+          <label>كلمة المرور الرئيسية</label>
+          <input type="password" id="popPassword" placeholder="••••••••" required autocomplete="current-password">
+        </div>
+        <div id="popLoginError" class="pop-error-box hidden"></div>
+        <button type="submit" class="pop-btn pop-btn-primary" id="popLoginBtn">تسجيل الدخول 🚀</button>
+      </form>
+
+      <div class="pop-hint">
+        💡 الخادم الافتراضي: <span id="currentServerHint" dir="ltr">http://localhost:5000</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Authenticated View -->
+  <div id="popMainView" class="pop-view hidden">
+    <!-- Active Domain Match Banner -->
+    <div class="pop-match-banner" id="popMatchBanner">
+      <div class="match-info">
+        <span class="match-badge">الموقع الحالي</span>
+        <span class="match-domain" id="popCurrentDomain">example.com</span>
+      </div>
+      <div id="popMatchContent"></div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <div class="pop-tabs">
+      <button class="pop-tab active" data-tab="tab-vault">🗂️ الخزنة</button>
+      <button class="pop-tab" data-tab="tab-gen">⚡ توليد كلمة سر</button>
+      <button class="pop-tab" data-tab="tab-settings">⚙️ الإعدادات</button>
+    </div>
+
+    <!-- Tab 1: Vault -->
+    <div id="tab-vault" class="tab-pane active">
+      <div class="pop-search-bar">
+        <input type="text" id="popSearchInput" placeholder="🔍 بحث في الحسابات...">
+      </div>
+      <div class="pop-vault-list" id="popVaultList">
+        <div class="pop-loading">جاري تحميل الحسابات... ⏳</div>
+      </div>
+    </div>
+
+    <!-- Tab 2: Generator -->
+    <div id="tab-gen" class="tab-pane">
+      <div class="gen-box">
+        <div class="gen-result">
+          <span id="popGenResult">P@ssw0rd_99xK#m2026</span>
+          <button type="button" class="gen-copy-btn" id="popCopyGenBtn" title="نسخ">📋</button>
+        </div>
+
+        <div class="gen-slider-group">
+          <div class="gen-slider-header">
+            <span>طول كلمة المرور:</span>
+            <span id="popGenLenLabel" class="slider-val">16 حرفاً</span>
+          </div>
+          <input type="range" id="popGenRange" min="8" max="32" value="16">
+        </div>
+
+        <div class="gen-options">
+          <label class="gen-check">
+            <input type="checkbox" id="popOptUpper" checked> حروف كبيرة (A-Z)
+          </label>
+          <label class="gen-check">
+            <input type="checkbox" id="popOptLower" checked> حروف صغيرة (a-z)
+          </label>
+          <label class="gen-check">
+            <input type="checkbox" id="popOptNums" checked> أرقام (0-9)
+          </label>
+          <label class="gen-check">
+            <input type="checkbox" id="popOptSymbols" checked> رموز خاصة (!@#$)
+          </label>
+        </div>
+
+        <button type="button" class="pop-btn pop-btn-accent" id="popRegenBtn">🔄 توليد كلمة جديدة</button>
+      </div>
+    </div>
+
+    <!-- Tab 3: Settings -->
+    <div id="tab-settings" class="tab-pane">
+      <div class="settings-box">
+        <div class="pop-form-group">
+          <label>رابط خادم Backend (Flask Server URL)</label>
+          <input type="url" id="popServerUrlInput" placeholder="http://localhost:5000" dir="ltr">
+          <small>العنوان الذي يعمل عليه تطبيق Flask للتحقق وتخزين البيانات.</small>
+        </div>
+
+        <div class="settings-toggles">
+          <label class="toggle-row">
+            <span>تفعيل التعبئة التلقائية في الصفحات</span>
+            <input type="checkbox" id="popToggleAutofill" checked>
+          </label>
+          <label class="toggle-row">
+            <span>تفعيل نافذة الحفظ التلقائي عند التسجيل</span>
+            <input type="checkbox" id="popToggleAutoSave" checked>
+          </label>
+        </div>
+
+        <button type="button" class="pop-btn pop-btn-primary" id="popSaveSettingsBtn">حفظ الإعدادات 💾</button>
+
+        <div class="settings-footer">
+          <button type="button" class="pop-btn-danger-outline" id="popLogoutBtn">تسجيل الخروج من الإضافة 🚪</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="popToast" class="pop-toast hidden"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

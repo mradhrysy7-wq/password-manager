@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>إعدادات إضافة مدير الحسابات الشامل</title>
+  <style>
+    :root {
+      --bg: #0B141C;
+      --card: #152432;
+      --text: #A3B5BC;
+      --heading: #F1F5F9;
+      --btn: #10B981;
+      --bth: #059669;
+      --accent: #38BDF8;
+      --brd: #283C4C;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 30px 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .wrap {
+      max-width: 580px;
+      width: 100%;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--brd);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    }
+    h1 {
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--heading);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    p.sub {
+      font-size: 13px;
+      color: var(--text);
+      margin-bottom: 20px;
+    }
+    .form-group {
+      margin-bottom: 16px;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--heading);
+      margin-bottom: 6px;
+    }
+    input[type="url"], input[type="text"] {
+      width: 100%;
+      padding: 10px 14px;
+      background: #0F1D28;
+      border: 1px solid var(--brd);
+      border-radius: 8px;
+      color: #FFFFFF;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus {
+      border-color: var(--accent);
+    }
+    small {
+      display: block;
+      font-size: 11px;
+      color: #64748B;
+      margin-top: 5px;
+    }
+    .toggles {
+      margin: 20px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--heading);
+    }
+    .toggle input {
+      accent-color: var(--btn);
+      width: 18px;
+      height: 18px;
+      cursor: pointer;
+    }
+    .btn {
+      width: 100%;
+      padding: 11px;
+      background: var(--btn);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn:hover { background: var(--bth); }
+    .status-msg {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      display: none;
+      text-align: center;
+    }
+    .status-success {
+      background: #064E3B;
+      color: #A7F3D0;
+      border: 1px solid #10B981;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>⚙️ إعدادات إضافة مدير الحسابات الشامل</h1>
+      <p class="sub">تخصيص اتصال الإضافة مع خادم Flask والتحكم في سلوك التعبئة التلقائية والحفظ التلقائي.</p>
+
+      <div class="form-group">
+        <label>عنوان خادم Backend (Flask Server URL):</label>
+        <input type="url" id="optServerUrl" placeholder="http://localhost:5000" dir="ltr">
+        <small>إذا كان خادمك يعمل محلياً، استخدم http://localhost:5000 أو عنوان السيرفر السحابي.</small>
+      </div>
+
+      <div class="toggles">
+        <label class="toggle">
+          <span>تفعيل أيقونة التعبئة التلقائية داخل حقول كلمات المرور</span>
+          <input type="checkbox" id="optAutofill" checked>
+        </label>
+        <label class="toggle">
+          <span>إظهار شريط الحفظ التلقائي عند إرسال أي نموذج تسجيل دخول</span>
+          <input type="checkbox" id="optAutoSave" checked>
+        </label>
+      </div>
+
+      <button type="button" class="btn" id="optSaveBtn">حفظ التغييرات 💾</button>
+      <div id="optStatus" class="status-msg status-success">تم حفظ الإعدادات بنجاح! ✓</div>
+    </div>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

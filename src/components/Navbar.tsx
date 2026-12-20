@@ -35,6 +35,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => onNavigate({ view: 'extension' })}
+              style={{ color: '#38BDF8', fontWeight: 700 }}
+              title="إضافة المتصفح للتعبئة والحفظ التلقائي"
+            >
+              🧩 إضافة المتصفح
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'contact' })}
+            >
+              📬 تواصل معنا
+            </button>
+            <button
+              type="button"
               className="hide-sm"
               onClick={() => onNavigate({ view: 'settings' })}
             >
@@ -78,10 +92,24 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => onNavigate({ view: 'extension' })}
+              style={{ color: '#38BDF8', fontWeight: 700 }}
+              title="إضافة المتصفح للتعبئة والحفظ التلقائي"
+            >
+              🧩 إضافة المتصفح
+            </button>
+            <button
+              type="button"
               className="hide-sm"
               onClick={() => onNavigate({ view: 'about' })}
             >
               عن الموقع
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'contact' })}
+            >
+              📬 تواصل معنا
             </button>
             <button
               type="button"

@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "مدير الحسابات الشامل - التعبئة والحفظ التلقائي",
+  "short_name": "مدير الحسابات",
+  "description": "إضافة ذكية لاكتشاف حقول تسجيل الدخول وتعبئة وحفظ كلمات المرور تلقائياً وأمان في مدير الحسابات الشامل.",
+  "version": "1.0.0",
+  "default_locale": "ar",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "مدير الحسابات الشامل",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": false
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/*",
+        "content.css"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

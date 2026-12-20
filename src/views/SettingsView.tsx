@@ -114,6 +114,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       </div>
 
+      <div className="card" style={{ borderColor: 'var(--accent)', marginTop: '20px' }}>
+        <h2 className="card-title" style={{ color: 'var(--accent)' }}>
+          🧩 إضافة المتصفح (Browser Extension)
+        </h2>
+        <p style={{ fontSize: '13px', lineHeight: 1.8, marginBottom: '14px' }}>
+          اربط متصفحك (Chrome، Edge، Firefox) بمدير الحسابات الشامل لتفعيل التعبئة التلقائية والحفظ التلقائي لكلمات المرور أثناء تصفحك لكافة المواقع.
+        </p>
+        <button
+          type="button"
+          className="btn btn-primary btn-block"
+          onClick={() => onNavigate({ view: 'extension' })}
+        >
+          فتح صفحة تحميل وإعداد الإضافة 🚀
+        </button>
+      </div>
+
       <div className="card" style={{ borderColor: '#7f1d1d', marginTop: '20px' }}>
         <h2 className="card-title" style={{ color: '#f87171' }}>
           ⚠️ منطقة الخطر – حذف الحساب
