@@ -8,25 +8,51 @@ document.addEventListener('DOMContentLoaded', async () => {
   const optSaveBtn = document.getElementById('optSaveBtn');
   const optStatus = document.getElementById('optStatus');
 
+  const DEFAULT_SERVER_URL = 'https://password-manager-g47g.onrender.com';
+
+  function isLocalhostUrl(urlStr) {
+    try {
+      const parsed = new URL(urlStr);
+      return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    } catch {
+      return false;
+    }
+  }
+
+  function showStatus(text, isWarning) {
+    optStatus.textContent = text;
+    optStatus.className = `status-msg ${isWarning ? 'status-warn' : 'status-success'}`;
+    optStatus.style.display = 'block';
+    setTimeout(() => {
+      optStatus.style.display = 'none';
+    }, 3500);
+  }
+
   const data = await chrome.storage.local.get(['serverUrl', 'autofillEnabled', 'autoSaveEnabled']);
-  optServerUrl.value = data.serverUrl || 'http://localhost:5000';
+  optServerUrl.value = data.serverUrl || DEFAULT_SERVER_URL;
   optAutofill.checked = data.autofillEnabled !== false;
   optAutoSave.checked = data.autoSaveEnabled !== false;
 
   optSaveBtn.addEventListener('click', async () => {
-    const serverUrl = optServerUrl.value.trim() || 'http://localhost:5000';
-    const autofillEnabled = optAutofill.checked;
-    const autoSaveEnabled = optAutoSave.checked;
+    const rawUrl = optServerUrl.value.trim().replace(/\/+$/, '') || DEFAULT_SERVER_URL;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      showStatus('يرجى إدخال رابط خادم صحيح يبدأ بـ https:// أو http://localhost', true);
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' && !isLocalhostUrl(rawUrl)) {
+      showStatus('تنبيه أمني: يُفضّل استخدام HTTPS للخوادم الخارجية لحماية بيانات الاعتماد أثناء النقل.', true);
+    } else {
+      showStatus('تم حفظ الإعدادات بنجاح! ✓', false);
+    }
 
     await chrome.storage.local.set({
-      serverUrl,
-      autofillEnabled,
-      autoSaveEnabled
+      serverUrl: parsed.origin,
+      autofillEnabled: optAutofill.checked,
+      autoSaveEnabled: optAutoSave.checked,
     });
-
-    optStatus.style.display = 'block';
-    setTimeout(() => {
-      optStatus.style.display = 'none';
-    }, 2500);
   });
 });

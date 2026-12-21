@@ -1,20 +1,35 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Check, Copy, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   generateSecurePassword,
   calculatePasswordStrength,
   PasswordGeneratorOptions,
 } from '../utils/crypto';
 
+export function cleanStrengthLabel(label: string): string {
+  return label.replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
+}
+
+export function getStrengthAccent(score: number, fallback: string): string {
+  if (score >= 4) return '#10B981';
+  if (score === 3) return '#60A5FA';
+  if (score === 2) return '#D97706';
+  if (score === 1) return '#EF4444';
+  return fallback;
+}
+
 interface PasswordGeneratorUtilityProps {
   onApplyPassword: (password: string) => void;
   initialIsOpen?: boolean;
+  embedded?: boolean;
 }
 
 export const PasswordGeneratorUtility: React.FC<PasswordGeneratorUtilityProps> = ({
   onApplyPassword,
   initialIsOpen = false,
+  embedded = false,
 }) => {
-  const [isOpen, setIsOpen] = useState(initialIsOpen);
+  const [isOpen, setIsOpen] = useState(initialIsOpen || embedded);
   const [length, setLength] = useState(16);
   const [includeUppercase, setIncludeUppercase] = useState(true);
   const [includeLowercase, setIncludeLowercase] = useState(true);
@@ -36,21 +51,20 @@ export const PasswordGeneratorUtility: React.FC<PasswordGeneratorUtilityProps> =
     setGeneratedPassword(pwd);
   }, [length, includeUppercase, includeLowercase, includeNumbers, includeSymbols]);
 
-  // Generate on initial open or option change
   useEffect(() => {
-    if (isOpen && !generatedPassword) {
+    if (isOpen || embedded) {
       handleGenerate();
     }
-  }, [isOpen, generatedPassword, handleGenerate]);
+  }, [isOpen, embedded, handleGenerate]);
 
   const handleCopy = async () => {
     if (!generatedPassword) return;
     try {
       await navigator.clipboard.writeText(generatedPassword);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
-      // fallback
+      // Ignore clipboard unavailability
     }
   };
 
@@ -60,268 +74,177 @@ export const PasswordGeneratorUtility: React.FC<PasswordGeneratorUtilityProps> =
   };
 
   const strength = calculatePasswordStrength(generatedPassword);
+  const strengthLabel = cleanStrengthLabel(strength.label);
+  const strengthColor = getStrengthAccent(strength.score, strength.color);
 
-  if (!isOpen) {
+  if (!isOpen && !embedded) {
     return (
       <div style={{ margin: '8px 0 14px' }}>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
-          style={{
-            borderColor: 'var(--accent)',
-            color: 'var(--heading)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '12px',
-          }}
           onClick={() => {
             setIsOpen(true);
             handleGenerate();
           }}
         >
-          <span>⚡ أداة توليد كلمة مرور قوية وعشوائية</span>
+          <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>توليد كلمة مرور قوية</span>
         </button>
       </div>
     );
   }
 
   return (
-    <div
-      style={{
-        background: 'var(--ibg)',
-        border: '1px solid var(--ibr)',
-        borderRadius: '10px',
-        padding: '16px',
-        margin: '10px 0 16px',
-        boxShadow: '0 2px 10px rgba(0,0,0,0.15)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: '12px',
-          borderBottom: '1px solid var(--brd)',
-          paddingBottom: '8px',
-        }}
-      >
-        <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--heading)' }}>
-          ⚡ مولّد كلمات المرور المشفرة والآمنة
-        </span>
-        <button
-          type="button"
-          onClick={() => setIsOpen(false)}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--muted)',
-            fontSize: '13px',
-            cursor: 'pointer',
-          }}
-        >
-          ✕ إغلاق
-        </button>
+    <div className={embedded ? 'gen-widget' : 'gen-widget gen-widget-boxed'}>
+      {!embedded && (
+        <div className="gen-header">
+          <span className="gen-header-title">مولّد كلمات المرور</span>
+          <button
+            type="button"
+            className="nav-icon-btn"
+            style={{ width: '28px', height: '28px' }}
+            onClick={() => setIsOpen(false)}
+            aria-label="إغلاق المولّد"
+          >
+            <X size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="gen-length-row">
+        <label htmlFor={embedded ? 'pwd-length-home' : 'pwd-length'}>طول كلمة المرور</label>
+        <span className="gen-length-value">{length} حرفاً</span>
       </div>
 
-      {/* Generated Password Monospace Box */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          background: 'var(--card)',
-          border: '1px solid var(--ibr)',
-          borderRadius: '8px',
-          padding: '8px 12px',
-          marginBottom: '10px',
-        }}
-      >
-        <span
-          style={{
-            flex: 1,
-            fontFamily: 'monospace',
-            fontSize: '15px',
-            fontWeight: 700,
-            color: 'var(--heading)',
-            letterSpacing: '1px',
-            wordBreak: 'break-all',
-            direction: 'ltr',
-            textAlign: 'left',
-          }}
-        >
-          {generatedPassword}
-        </span>
+      <input
+        id={embedded ? 'pwd-length-home' : 'pwd-length'}
+        type="range"
+        min={8}
+        max={32}
+        value={length}
+        className="gen-slider"
+        onChange={e => setLength(parseInt(e.target.value, 10))}
+      />
 
+      <div className="gen-options">
+        <label className="ui-check-label">
+          <input
+            type="checkbox"
+            className="ui-check-input"
+            checked={includeNumbers}
+            onChange={e => setIncludeNumbers(e.target.checked)}
+          />
+          <span className="ui-check-box" aria-hidden="true">
+            {includeNumbers && <Check size={11} strokeWidth={2.2} />}
+          </span>
+          <span>أرقام (0-9)</span>
+        </label>
+
+        <label className="ui-check-label">
+          <input
+            type="checkbox"
+            className="ui-check-input"
+            checked={includeSymbols}
+            onChange={e => setIncludeSymbols(e.target.checked)}
+          />
+          <span className="ui-check-box" aria-hidden="true">
+            {includeSymbols && <Check size={11} strokeWidth={2.2} />}
+          </span>
+          <span>رموز (!@#)</span>
+        </label>
+
+        <label className="ui-check-label">
+          <input
+            type="checkbox"
+            className="ui-check-input"
+            checked={includeUppercase}
+            onChange={e => setIncludeUppercase(e.target.checked)}
+          />
+          <span className="ui-check-box" aria-hidden="true">
+            {includeUppercase && <Check size={11} strokeWidth={2.2} />}
+          </span>
+          <span>أحرف كبيرة (A-Z)</span>
+        </label>
+
+        <label className="ui-check-label">
+          <input
+            type="checkbox"
+            className="ui-check-input"
+            checked={includeLowercase}
+            onChange={e => setIncludeLowercase(e.target.checked)}
+          />
+          <span className="ui-check-box" aria-hidden="true">
+            {includeLowercase && <Check size={11} strokeWidth={2.2} />}
+          </span>
+          <span>أحرف صغيرة (a-z)</span>
+        </label>
+      </div>
+
+      <div className="gen-output-row">
+        <div className="gen-output-box" title={generatedPassword}>
+          {generatedPassword}
+        </div>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={handleGenerate}
-          title="توليد كلمة أخرى"
-          style={{ padding: '4px 8px', fontSize: '13px' }}
+          title="توليد كلمة مرور جديدة"
+          aria-label="توليد كلمة مرور جديدة"
+          style={{ padding: '9px 10px' }}
         >
-          🔄 جديد
+          <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
-
         <button
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={handleCopy}
-          title="نسخ إلى الحافظة"
-          style={{ padding: '4px 8px', fontSize: '12px' }}
+          style={{ padding: '9px 14px' }}
         >
-          {copied ? 'تم النسخ ✓' : 'نسخ'}
-        </button>
-
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={handleApply}
-          title="تطبيق على النموذج"
-          style={{ padding: '4px 10px', fontSize: '12px' }}
-        >
-          استخدام ✓
+          {copied ? (
+            <>
+              <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>تم النسخ</span>
+            </>
+          ) : (
+            <>
+              <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>نسخ</span>
+            </>
+          )}
         </button>
       </div>
 
-      {/* Strength indicator */}
-      <div style={{ marginBottom: '12px' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            fontSize: '11px',
-            color: 'var(--muted)',
-            marginBottom: '4px',
-          }}
-        >
-          <span>قوة كلمة المرور:</span>
-          <span style={{ fontWeight: 700, color: strength.color }}>{strength.label}</span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <div className="gen-meta-row">
+          <span>قوة كلمة المرور</span>
+          <span className="ui-strength-label" style={{ color: strengthColor }}>
+            <ShieldCheck size={13} strokeWidth={1.85} aria-hidden="true" />
+            <span>{strengthLabel}</span>
+          </span>
         </div>
-        <div
-          style={{
-            height: '5px',
-            width: '100%',
-            background: 'var(--card)',
-            borderRadius: '3px',
-            overflow: 'hidden',
-          }}
-        >
+        <div className="gen-strength-track">
           <div
+            className="gen-strength-fill"
             style={{
-              height: '100%',
               width: `${strength.percentage}%`,
-              background: strength.color,
-              transition: 'width 0.3s ease, background 0.3s ease',
+              backgroundColor: strengthColor,
             }}
           />
         </div>
       </div>
 
-      {/* Length Slider */}
-      <div style={{ marginBottom: '12px' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            fontSize: '12px',
-            color: 'var(--muted)',
-            marginBottom: '4px',
-          }}
-        >
-          <label htmlFor="pwd-length">طول كلمة المرور:</label>
-          <span style={{ fontWeight: 700, color: 'var(--heading)' }}>{length} حرفاً</span>
+      {!embedded && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleApply}
+          >
+            استخدام كلمة المرور
+          </button>
         </div>
-        <input
-          id="pwd-length"
-          type="range"
-          min={8}
-          max={32}
-          value={length}
-          onChange={e => {
-            const val = parseInt(e.target.value, 10);
-            setLength(val);
-          }}
-          onMouseUp={handleGenerate}
-          onTouchEnd={handleGenerate}
-          style={{
-            width: '100%',
-            cursor: 'pointer',
-            accentColor: 'var(--btn)',
-          }}
-        />
-      </div>
-
-      {/* Options Checkboxes */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
-          gap: '8px',
-          fontSize: '12px',
-          color: 'var(--text)',
-        }}
-      >
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={includeUppercase}
-            onChange={e => {
-              setIncludeUppercase(e.target.checked);
-            }}
-            style={{ accentColor: 'var(--btn)' }}
-          />
-          <span>أحرف كبيرة (A-Z)</span>
-        </label>
-
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={includeLowercase}
-            onChange={e => {
-              setIncludeLowercase(e.target.checked);
-            }}
-            style={{ accentColor: 'var(--btn)' }}
-          />
-          <span>أحرف صغيرة (a-z)</span>
-        </label>
-
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={includeNumbers}
-            onChange={e => {
-              setIncludeNumbers(e.target.checked);
-            }}
-            style={{ accentColor: 'var(--btn)' }}
-          />
-          <span>أرقام (0-9)</span>
-        </label>
-
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={includeSymbols}
-            onChange={e => {
-              setIncludeSymbols(e.target.checked);
-            }}
-            style={{ accentColor: 'var(--btn)' }}
-          />
-          <span>رموز خاصة (@#$%)</span>
-        </label>
-      </div>
-
-      <div style={{ marginTop: '10px', textAlign: 'left' }}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={handleGenerate}
-          style={{ fontSize: '11px', padding: '4px 8px' }}
-        >
-          🔄 إعادة توليد وفق الخيارات
-        </button>
-      </div>
+      )}
     </div>
   );
 };

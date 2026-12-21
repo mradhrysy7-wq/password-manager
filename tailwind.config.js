@@ -5,12 +5,18 @@ export default {
   theme: {
     extend: {
       colors: {
-        darkBg: '#0b0f19',
-        darkCard: '#111827',
-        darkInput: '#1f2937',
-        darkBorder: '#374151',
-        brandGreen: '#16a34a',
-        brandGreenHover: '#15803d',
+        darkBg: '#0B0D10',
+        darkCard: '#13161C',
+        darkInput: '#0E1116',
+        darkBorder: '#232832',
+        darkText: '#F3F4F6',
+        darkMuted: '#9CA3AF',
+        brandGreen: '#10B981',
+        brandGreenHover: '#059669',
+      },
+      fontFamily: {
+        sans: ['"IBM Plex Sans Arabic"', 'Cairo', 'system-ui', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
     },
   },

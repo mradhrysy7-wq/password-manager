@@ -1,26 +1,35 @@
 import React, { useState, useEffect } from 'react';
+import { Check, Eye, ShieldCheck } from 'lucide-react';
 import { AppAccount, ViewState } from '../types';
-import { decryptPassword, calculatePasswordStrength } from '../utils/crypto';
-import { PasswordGeneratorUtility } from '../components/PasswordGeneratorUtility';
+import { calculatePasswordStrength } from '../utils/crypto';
+import {
+  cleanStrengthLabel,
+  getStrengthAccent,
+  PasswordGeneratorUtility,
+} from '../components/PasswordGeneratorUtility';
 
 interface EditViewProps {
-  accountId: string;
+  accountId: number;
   accounts: AppAccount[];
+  onRevealPassword: (accountId: number) => Promise<string | null>;
   onUpdateAccount: (
-    id: string,
+    id: number,
     data: {
       appName?: string;
       appUsername?: string;
       email?: string;
+      appUrl?: string;
       password?: string;
+      remind6Months?: boolean;
     }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onNavigate: (view: ViewState) => void;
 }
 
 export const EditView: React.FC<EditViewProps> = ({
   accountId,
   accounts,
+  onRevealPassword,
   onUpdateAccount,
   onNavigate,
 }) => {
@@ -29,7 +38,10 @@ export const EditView: React.FC<EditViewProps> = ({
   const [appName, setAppName] = useState('');
   const [appUsername, setAppUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [appUrl, setAppUrl] = useState('');
   const [password, setPassword] = useState('');
+  const [remind6Months, setRemind6Months] = useState(false);
+  const [passwordLoaded, setPasswordLoaded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
@@ -37,21 +49,23 @@ export const EditView: React.FC<EditViewProps> = ({
       setAppName(account.appName || '');
       setAppUsername(account.appUsername || '');
       setEmail(account.email || '');
-      decryptPassword(account.encryptedPassword).then(p => {
-        setPassword(p);
-      });
+      setAppUrl(account.appUrl || '');
+      setRemind6Months(Boolean(account.remind6Months));
+      setPassword('');
+      setPasswordLoaded(false);
     }
   }, [account]);
 
   if (!account) {
     return (
-      <main className="wrap">
+      <main className="wrap-narrow" style={{ maxWidth: '520px' }}>
         <div className="card">
-          <p style={{ color: 'var(--danger)' }}>الحساب غير موجود أو تم حذفه.</p>
+          <p style={{ color: 'var(--heading)', marginBottom: '14px' }}>
+            الحساب غير موجود أو تم حذفه.
+          </p>
           <button
             type="button"
-            className="btn btn-ghost"
-            style={{ marginTop: '14px' }}
+            className="btn btn-ghost btn-sm"
             onClick={() => onNavigate({ view: 'home' })}
           >
             العودة للرئيسية
@@ -61,42 +75,71 @@ export const EditView: React.FC<EditViewProps> = ({
     );
   }
 
+  const handleLoadCurrentPassword = async () => {
+    const plain = await onRevealPassword(account.id);
+    if (plain !== null) {
+      setPassword(plain);
+      setPasswordLoaded(true);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!password) return;
     setIsSaving(true);
-    await onUpdateAccount(accountId, {
+    const payload: {
+      appName?: string;
+      appUsername?: string;
+      email?: string;
+      appUrl?: string;
+      password?: string;
+      remind6Months?: boolean;
+    } = {
       appName: appName.trim(),
       appUsername: appUsername.trim(),
       email: email.trim(),
-      password,
-    });
+      appUrl: appUrl.trim(),
+      remind6Months,
+    };
+    if (password.trim()) {
+      payload.password = password;
+    }
+    const ok = await onUpdateAccount(accountId, payload);
     setIsSaving(false);
-    onNavigate({ view: 'category', category: account.accountType });
+    if (ok) {
+      onNavigate({ view: 'category', category: account.accountType });
+    }
   };
 
-  return (
-    <main className="wrap" style={{ display: 'flex', justifyContent: 'center' }}>
-      <div className="card" style={{ width: 'min(460px, 100%)' }}>
-        <nav className="breadcrumb">
-          <button type="button" onClick={() => onNavigate({ view: 'home' })}>
-            الرئيسية
-          </button>{' '}
-          ›{' '}
-          <button
-            type="button"
-            onClick={() => onNavigate({ view: 'category', category: account.accountType })}
-          >
-            {account.accountType === 'تطبيق'
-              ? 'التطبيقات'
-              : account.accountType === 'بريد'
-              ? 'البريد'
-              : 'المواقع'}
-          </button>{' '}
-          › <span>تعديل</span>
-        </nav>
+  const strength = calculatePasswordStrength(password);
+  const strengthLabel = cleanStrengthLabel(strength.label);
+  const strengthColor = getStrengthAccent(strength.score, strength.color);
 
-        <h1 className="card-title">✏️ تعديل البيانات</h1>
+  const categoryLabel =
+    account.accountType === 'تطبيق'
+      ? 'التطبيقات'
+      : account.accountType === 'بريد'
+      ? 'البريد'
+      : 'المواقع';
+
+  return (
+    <main className="wrap-narrow" style={{ maxWidth: '540px' }}>
+      <nav className="breadcrumb" aria-label="مسار التنقل">
+        <button type="button" onClick={() => onNavigate({ view: 'home' })}>
+          الرئيسية
+        </button>
+        <span aria-hidden="true">/</span>
+        <button
+          type="button"
+          onClick={() => onNavigate({ view: 'category', category: account.accountType })}
+        >
+          {categoryLabel}
+        </button>
+        <span aria-hidden="true">/</span>
+        <span>تعديل</span>
+      </nav>
+
+      <div className="card">
+        <h1 className="card-title">تعديل بيانات الحساب</h1>
 
         <form onSubmit={handleSubmit}>
           {account.accountType !== 'بريد' ? (
@@ -126,6 +169,16 @@ export const EditView: React.FC<EditViewProps> = ({
                   onChange={e => setAppUsername(e.target.value)}
                 />
               </div>
+              <div className="fg">
+                <label>رابط الموقع (اختياري)</label>
+                <input
+                  type="url"
+                  value={appUrl}
+                  onChange={e => setAppUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  dir="ltr"
+                />
+              </div>
             </>
           ) : (
             <div className="fg">
@@ -140,43 +193,75 @@ export const EditView: React.FC<EditViewProps> = ({
           )}
 
           <div className="fg">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '6px',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
               <label style={{ margin: 0 }}>كلمة المرور الجديدة</label>
               {password && (
-                <span style={{ fontSize: '11px', fontWeight: 700, color: calculatePasswordStrength(password).color }}>
-                  {calculatePasswordStrength(password).label}
+                <span className="ui-strength-label" style={{ color: strengthColor }}>
+                  <ShieldCheck size={13} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{strengthLabel}</span>
                 </span>
               )}
             </div>
-            <input
-              type="text"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="أدخل كلمة المرور الجديدة أو ولّدها أدناه"
-              required
-              autoComplete="off"
-            />
+            <div className="input-action-row">
+              <input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="اتركه فارغاً للإبقاء على الحالية"
+                autoComplete="new-password"
+              />
+              {!passwordLoaded && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleLoadCurrentPassword}
+                >
+                  <Eye size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <span>جلب الحالية</span>
+                </button>
+              )}
+            </div>
             {password && (
-              <div style={{ height: '3px', width: '100%', background: 'var(--ibr)', borderRadius: '2px', overflow: 'hidden', marginTop: '4px' }}>
+              <div className="gen-strength-track" style={{ marginTop: '6px' }}>
                 <div
-                  style={{
-                    height: '100%',
-                    width: `${calculatePasswordStrength(password).percentage}%`,
-                    background: calculatePasswordStrength(password).color,
-                    transition: 'all 0.2s',
-                  }}
+                  className="gen-strength-fill"
+                  style={{ width: `${strength.percentage}%`, backgroundColor: strengthColor }}
                 />
               </div>
             )}
           </div>
 
-          {/* Password Generator Utility */}
+          <div style={{ margin: '6px 0 12px' }}>
+            <label className="ui-check-label">
+              <input
+                type="checkbox"
+                className="ui-check-input"
+                checked={remind6Months}
+                onChange={e => setRemind6Months(e.target.checked)}
+              />
+              <span className="ui-check-box" aria-hidden="true">
+                {remind6Months && <Check size={11} strokeWidth={2.2} />}
+              </span>
+              <span>تذكيري بتحديث كلمة المرور كل 6 أشهر</span>
+            </label>
+          </div>
+
           <PasswordGeneratorUtility onApplyPassword={pwd => setPassword(pwd)} />
 
           <button
             type="submit"
             className="btn btn-primary btn-block"
             disabled={isSaving}
+            style={{ marginTop: '8px' }}
           >
             {isSaving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
           </button>

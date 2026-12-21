@@ -1,5 +1,6 @@
 /**
  * مدير الحسابات الشامل - Popup Logic
+ * Uses safe DOM construction (createElement + textContent) with zero untrusted innerHTML interpolation.
  */
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -18,7 +19,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const popVaultList = document.getElementById('popVaultList');
   const popSearchInput = document.getElementById('popSearchInput');
 
-  // Generator Elements
   const popGenResult = document.getElementById('popGenResult');
   const popGenRange = document.getElementById('popGenRange');
   const popGenLenLabel = document.getElementById('popGenLenLabel');
@@ -29,14 +29,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const popRegenBtn = document.getElementById('popRegenBtn');
   const popCopyGenBtn = document.getElementById('popCopyGenBtn');
 
-  // Settings Elements
   const popServerUrlInput = document.getElementById('popServerUrlInput');
   const popToggleAutofill = document.getElementById('popToggleAutofill');
   const popToggleAutoSave = document.getElementById('popToggleAutoSave');
   const popSaveSettingsBtn = document.getElementById('popSaveSettingsBtn');
   const popLogoutBtn = document.getElementById('popLogoutBtn');
-
-  // Toast
   const popToast = document.getElementById('popToast');
 
   let allAccounts = [];
@@ -62,7 +59,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Get active tab
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   currentActiveTab = tabs && tabs[0] ? tabs[0] : null;
   const currentDomain = currentActiveTab ? getDomain(currentActiveTab.url) : '';
@@ -70,7 +66,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     popCurrentDomain.textContent = currentDomain || 'غير محدد';
   }
 
-  // Check server status & auth
   chrome.runtime.sendMessage({ action: 'GET_STATUS' }, (resp) => {
     if (resp && resp.isOnline) {
       popStatusDot.className = 'status-dot online';
@@ -92,11 +87,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Tab switching
-  document.querySelectorAll('.pop-tab').forEach(tabBtn => {
+  document.querySelectorAll('.pop-tab').forEach((tabBtn) => {
     tabBtn.addEventListener('click', () => {
-      document.querySelectorAll('.pop-tab').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.pop-tab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
       tabBtn.classList.add('active');
       const targetId = tabBtn.dataset.tab;
       const targetPane = document.getElementById(targetId);
@@ -104,28 +98,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // Show Login View
   function showLoginView() {
     popLoginView.classList.remove('hidden');
     popMainView.classList.add('hidden');
-    popUserAction.innerHTML = '';
+    popUserAction.textContent = '';
   }
 
-  // Show Authenticated View
   function showAuthenticatedView(user) {
     popLoginView.classList.add('hidden');
     popMainView.classList.remove('hidden');
-    popUserAction.innerHTML = `
-      <span style="font-size:11px;font-weight:700;color:#38BDF8;background:rgba(56,189,248,0.15);padding:3px 8px;border-radius:12px;">
-        👤 ${user.username || 'مستخدم'}
-      </span>
-    `;
+    popUserAction.textContent = '';
+
+    const badge = document.createElement('span');
+    badge.style.fontSize = '11px';
+    badge.style.fontWeight = '700';
+    badge.style.color = '#38BDF8';
+    badge.style.background = 'rgba(56,189,248,0.15)';
+    badge.style.padding = '3px 8px';
+    badge.style.borderRadius = '12px';
+    badge.textContent = `👤 ${user && user.username ? user.username : 'مستخدم'}`;
+    popUserAction.appendChild(badge);
 
     loadMatchedAccounts();
     loadVaultAccounts();
   }
 
-  // Login form handler
   popLoginForm.addEventListener('submit', (e) => {
     e.preventDefault();
     popLoginError.classList.add('hidden');
@@ -149,165 +146,232 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // Load matched accounts for active tab
   function loadMatchedAccounts() {
+    popMatchContent.textContent = '';
     if (!currentActiveTab || !currentActiveTab.url) {
-      popMatchContent.innerHTML = '<div style="font-size:11px;color:#A3B5BC;">صفحة غير قابلة للتعبئة.</div>';
+      const msg = document.createElement('div');
+      msg.style.fontSize = '11px';
+      msg.style.color = '#A3B5BC';
+      msg.textContent = 'صفحة غير قابلة للتعبئة.';
+      popMatchContent.appendChild(msg);
       return;
     }
 
-    chrome.runtime.sendMessage({ action: 'GET_MATCHING_ACCOUNTS', url: currentActiveTab.url }, (resp) => {
-      if (!resp || resp.notLoggedIn) return;
+    chrome.runtime.sendMessage(
+      { action: 'GET_MATCHING_ACCOUNTS', url: currentActiveTab.url },
+      (resp) => {
+        if (!resp || resp.notLoggedIn) return;
 
-      const accounts = resp.accounts || [];
-      if (accounts.length === 0) {
-        popMatchContent.innerHTML = `
-          <div style="font-size:11px;color:#82949E;padding:6px 0;">
-            لا توجد حسابات مسجلة لهذا الموقع حتى الآن. يمكنك حفظه فور تسجيل الدخول.
-          </div>
-        `;
-        return;
-      }
+        const accounts = Array.isArray(resp.accounts) ? resp.accounts : [];
+        popMatchContent.textContent = '';
 
-      popMatchContent.innerHTML = '';
-      accounts.forEach(acc => {
-        const card = document.createElement('div');
-        card.className = 'match-card';
-        card.innerHTML = `
-          <div>
-            <div class="match-user-name">${acc.app_name}</div>
-            <div class="match-user-sub">${acc.app_username || acc.email}</div>
-          </div>
-          <button class="btn-fill-now" id="btnFill_${acc.id}">تعبئة الآن ⚡</button>
-        `;
+        if (accounts.length === 0) {
+          const empty = document.createElement('div');
+          empty.style.fontSize = '11px';
+          empty.style.color = '#82949E';
+          empty.style.padding = '6px 0';
+          empty.textContent = 'لا توجد حسابات مسجلة لهذا الموقع حتى الآن. يمكنك حفظه فور تسجيل الدخول.';
+          popMatchContent.appendChild(empty);
+          return;
+        }
 
-        card.querySelector(`#btnFill_${acc.id}`).addEventListener('click', () => {
-          autofillCredentialsInTab(acc);
+        accounts.forEach((acc) => {
+          const card = document.createElement('div');
+          card.className = 'match-card';
+
+          const info = document.createElement('div');
+          const nameEl = document.createElement('div');
+          nameEl.className = 'match-user-name';
+          nameEl.textContent = acc.app_name || 'حساب محفوظ';
+
+          const subEl = document.createElement('div');
+          subEl.className = 'match-user-sub';
+          subEl.textContent = acc.app_username || acc.email || '';
+
+          info.appendChild(nameEl);
+          info.appendChild(subEl);
+
+          const fillBtn = document.createElement('button');
+          fillBtn.type = 'button';
+          fillBtn.className = 'btn-fill-now';
+          fillBtn.textContent = 'تعبئة الآن ⚡';
+          fillBtn.addEventListener('click', () => autofillCredentialsInTab(acc));
+
+          card.appendChild(info);
+          card.appendChild(fillBtn);
+          popMatchContent.appendChild(card);
         });
-
-        popMatchContent.appendChild(card);
-      });
-    });
+      }
+    );
   }
 
-  // Autofill credentials in the active tab
   function autofillCredentialsInTab(acc) {
     if (!currentActiveTab || !currentActiveTab.id) return;
 
-    chrome.scripting.executeScript({
-      target: { tabId: currentActiveTab.id },
-      func: (username, password) => {
-        function setVal(inp, val) {
-          const valueSetter = Object.getOwnPropertyDescriptor(inp, 'value')?.set;
-          const prototype = Object.getPrototypeOf(inp);
-          const protoSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-          if (protoSetter && valueSetter !== protoSetter) {
-            protoSetter.call(inp, val);
-          } else if (valueSetter) {
-            valueSetter.call(inp, val);
-          } else {
-            inp.value = val;
-          }
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-
-        const pwd = document.querySelector('input[type="password"]');
-        if (pwd) {
-          setVal(pwd, password);
-
-          // Find associated username
-          const form = pwd.form;
-          let userInp = null;
-          if (form) {
-            userInp = form.querySelector('input[type="text"], input[type="email"], input[autocomplete="username"]');
-          } else {
-            userInp = document.querySelector('input[type="text"], input[type="email"]');
+    chrome.scripting.executeScript(
+      {
+        target: { tabId: currentActiveTab.id },
+        func: (username, password) => {
+          function setVal(inp, val) {
+            const valueSetter = Object.getOwnPropertyDescriptor(inp, 'value')?.set;
+            const prototype = Object.getPrototypeOf(inp);
+            const protoSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+            if (protoSetter && valueSetter !== protoSetter) {
+              protoSetter.call(inp, val);
+            } else if (valueSetter) {
+              valueSetter.call(inp, val);
+            } else {
+              inp.value = val;
+            }
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
           }
 
-          if (userInp && username) {
-            setVal(userInp, username);
+          const pwd = document.querySelector('input[type="password"]');
+          if (pwd) {
+            setVal(pwd, password);
+            const form = pwd.form;
+            let userInp = null;
+            if (form) {
+              userInp = form.querySelector(
+                'input[type="text"], input[type="email"], input[autocomplete="username"]'
+              );
+            } else {
+              userInp = document.querySelector('input[type="text"], input[type="email"]');
+            }
+            if (userInp && username) {
+              setVal(userInp, username);
+            }
+            return true;
           }
-          return true;
-        }
-        return false;
+          return false;
+        },
+        args: [acc.app_username || acc.email || '', acc.password || ''],
       },
-      args: [acc.app_username || acc.email, acc.password]
-    }, (results) => {
-      if (results && results[0] && results[0].result) {
-        showToast('تمت التعبئة في الصفحة بنجاح! ⚡');
-      } else {
-        showToast('لم يتم العثور على حقل كلمة مرور في هذه الصفحة');
+      (results) => {
+        if (results && results[0] && results[0].result) {
+          showToast('تمت التعبئة في الصفحة بنجاح! ⚡');
+        } else {
+          showToast('لم يتم العثور على حقل كلمة مرور في هذه الصفحة');
+        }
       }
-    });
+    );
   }
 
-  // Load vault accounts
   function loadVaultAccounts() {
     chrome.runtime.sendMessage({ action: 'GET_ALL_ACCOUNTS' }, (resp) => {
       if (!resp || resp.notLoggedIn) return;
-
-      allAccounts = resp.accounts || [];
+      allAccounts = Array.isArray(resp.accounts) ? resp.accounts : [];
       renderVaultList(allAccounts);
     });
   }
 
   function renderVaultList(accounts) {
-    popVaultList.innerHTML = '';
+    popVaultList.textContent = '';
     if (accounts.length === 0) {
-      popVaultList.innerHTML = '<div class="pop-loading">لا توجد حسابات محفوظة بعد.</div>';
+      const empty = document.createElement('div');
+      empty.className = 'pop-loading';
+      empty.textContent = 'لا توجد حسابات محفوظة بعد.';
+      popVaultList.appendChild(empty);
       return;
     }
 
-    accounts.forEach(acc => {
+    accounts.forEach((acc) => {
       const item = document.createElement('div');
       item.className = 'vault-item';
-      item.innerHTML = `
-        <div class="vault-item-info">
-          <div class="vault-item-title">${acc.app_name}</div>
-          <div class="vault-item-sub">${acc.app_username || acc.email || 'بدون بريد'}</div>
-        </div>
-        <div class="vault-actions">
-          <button class="vault-btn-icon" title="نسخ اسم المستخدم" id="copyUser_${acc.id}">👤</button>
-          <button class="vault-btn-icon" title="نسخ كلمة المرور" id="copyPass_${acc.id}">🔑</button>
-          <button class="vault-btn-icon" title="تعبئة في الصفحة" id="fillAcc_${acc.id}">⚡</button>
-        </div>
-      `;
 
-      item.querySelector(`#copyUser_${acc.id}`).addEventListener('click', () => {
+      const info = document.createElement('div');
+      info.className = 'vault-item-info';
+
+      const title = document.createElement('div');
+      title.className = 'vault-item-title';
+      title.textContent = acc.app_name || 'حساب محفوظ';
+
+      const sub = document.createElement('div');
+      sub.className = 'vault-item-sub';
+      sub.textContent = acc.app_username || acc.email || 'بدون بريد';
+
+      info.appendChild(title);
+      info.appendChild(sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'vault-actions';
+
+      const copyUserBtn = document.createElement('button');
+      copyUserBtn.type = 'button';
+      copyUserBtn.className = 'vault-btn-icon';
+      copyUserBtn.title = 'نسخ اسم المستخدم';
+      copyUserBtn.textContent = '👤';
+      copyUserBtn.addEventListener('click', () => {
         navigator.clipboard.writeText(acc.app_username || acc.email || '');
         showToast('تم نسخ اسم المستخدم! 📋');
       });
 
-      item.querySelector(`#copyPass_${acc.id}`).addEventListener('click', () => {
-        navigator.clipboard.writeText(acc.password || '');
-        showToast('تم نسخ كلمة المرور! 🔑');
+      const copyPassBtn = document.createElement('button');
+      copyPassBtn.type = 'button';
+      copyPassBtn.className = 'vault-btn-icon';
+      copyPassBtn.title = 'نسخ كلمة المرور';
+      copyPassBtn.textContent = '🔑';
+      copyPassBtn.addEventListener('click', () => {
+        if (acc.password) {
+          navigator.clipboard.writeText(acc.password);
+          showToast('تم نسخ كلمة المرور! 🔑');
+          return;
+        }
+        chrome.runtime.sendMessage({ action: 'REVEAL_ACCOUNT_PASSWORD', id: acc.id }, (resp) => {
+          if (resp && resp.success && resp.password) {
+            navigator.clipboard.writeText(resp.password);
+            showToast('تم نسخ كلمة المرور! 🔑');
+          } else {
+            showToast(resp?.error || 'تعذر نسخ كلمة المرور');
+          }
+        });
       });
 
-      item.querySelector(`#fillAcc_${acc.id}`).addEventListener('click', () => {
-        autofillCredentialsInTab(acc);
+      const fillBtn = document.createElement('button');
+      fillBtn.type = 'button';
+      fillBtn.className = 'vault-btn-icon';
+      fillBtn.title = 'تعبئة في الصفحة';
+      fillBtn.textContent = '⚡';
+      fillBtn.addEventListener('click', () => {
+        if (acc.password) {
+          autofillCredentialsInTab(acc);
+          return;
+        }
+        chrome.runtime.sendMessage({ action: 'REVEAL_ACCOUNT_PASSWORD', id: acc.id }, (resp) => {
+          if (resp && resp.success) {
+            autofillCredentialsInTab({ ...acc, password: resp.password });
+          } else {
+            showToast(resp?.error || 'تعذر جلب كلمة المرور للتعبئة');
+          }
+        });
       });
 
+      actions.appendChild(copyUserBtn);
+      actions.appendChild(copyPassBtn);
+      actions.appendChild(fillBtn);
+
+      item.appendChild(info);
+      item.appendChild(actions);
       popVaultList.appendChild(item);
     });
   }
 
-  // Search vault accounts
   popSearchInput.addEventListener('input', (e) => {
     const q = e.target.value.toLowerCase().trim();
     if (!q) {
       renderVaultList(allAccounts);
       return;
     }
-    const filtered = allAccounts.filter(a =>
-      (a.app_name || '').toLowerCase().includes(q) ||
-      (a.app_username || '').toLowerCase().includes(q) ||
-      (a.email || '').toLowerCase().includes(q)
+    const filtered = allAccounts.filter(
+      (a) =>
+        (a.app_name || '').toLowerCase().includes(q) ||
+        (a.app_username || '').toLowerCase().includes(q) ||
+        (a.email || '').toLowerCase().includes(q)
     );
     renderVaultList(filtered);
   });
 
-  // Generator Logic
   function generatePassword() {
     const len = parseInt(popGenRange.value, 10);
     popGenLenLabel.textContent = `${len} حرفاً`;
@@ -317,7 +381,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (popOptUpper.checked) chars += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     if (popOptNums.checked) chars += '0123456789';
     if (popOptSymbols.checked) chars += '!@#$%^&*()_+~`|}{[]:;?><,./-=';
-
     if (!chars) chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
     const rand = new Uint32Array(len);
@@ -330,7 +393,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   popGenRange.addEventListener('input', generatePassword);
-  [popOptUpper, popOptLower, popOptNums, popOptSymbols].forEach(cb => {
+  [popOptUpper, popOptLower, popOptNums, popOptSymbols].forEach((cb) => {
     cb.addEventListener('change', generatePassword);
   });
   popRegenBtn.addEventListener('click', generatePassword);
@@ -340,26 +403,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     showToast('تم نسخ كلمة المرور المولدة! 📋');
   });
 
-  // Generate initial password
   generatePassword();
 
-  // Settings Save
   popSaveSettingsBtn.addEventListener('click', () => {
     const serverUrl = popServerUrlInput.value.trim();
     const autofillEnabled = popToggleAutofill.checked;
     const autoSaveEnabled = popToggleAutoSave.checked;
 
-    chrome.runtime.sendMessage({
-      action: 'SET_CONFIG',
-      serverUrl,
-      autofillEnabled,
-      autoSaveEnabled
-    }, () => {
-      showToast('تم حفظ الإعدادات بنجاح! 💾');
-    });
+    chrome.runtime.sendMessage(
+      {
+        action: 'SET_CONFIG',
+        serverUrl,
+        autofillEnabled,
+        autoSaveEnabled,
+      },
+      () => {
+        showToast('تم حفظ الإعدادات بنجاح! 💾');
+      }
+    );
   });
 
-  // Logout
   popLogoutBtn.addEventListener('click', () => {
     chrome.runtime.sendMessage({ action: 'LOGOUT' }, () => {
       showToast('تم تسجيل الخروج');

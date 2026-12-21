@@ -1,2 +1,8 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /settings
+Disallow: /category/
+Disallow: /edit/
+Sitemap: https://password-manager-g47g.onrender.com/sitemap.xml

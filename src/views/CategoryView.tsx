@@ -1,7 +1,25 @@
 import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  Mail,
+  Pencil,
+  Search,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
 import { AccountType, AppAccount, ViewState } from '../types';
-import { decryptPassword, calculatePasswordStrength } from '../utils/crypto';
-import { PasswordGeneratorUtility } from '../components/PasswordGeneratorUtility';
+import { calculatePasswordStrength, checkPasswordAge } from '../utils/crypto';
+import {
+  cleanStrengthLabel,
+  getStrengthAccent,
+  PasswordGeneratorUtility,
+} from '../components/PasswordGeneratorUtility';
 
 interface CategoryViewProps {
   category: AccountType;
@@ -11,9 +29,12 @@ interface CategoryViewProps {
     appName?: string;
     appUsername?: string;
     email?: string;
+    appUrl?: string;
     password: string;
-  }) => Promise<void>;
-  onDeleteAccount: (accountId: string) => Promise<void>;
+    remind6Months?: boolean;
+  }) => Promise<boolean>;
+  onRevealPassword: (accountId: number) => Promise<string | null>;
+  onDeleteAccount: (accountId: number) => Promise<void>;
   onNavigate: (view: ViewState) => void;
 }
 
@@ -21,6 +42,7 @@ export const CategoryView: React.FC<CategoryViewProps> = ({
   category,
   accounts,
   onAddAccount,
+  onRevealPassword,
   onDeleteAccount,
   onNavigate,
 }) => {
@@ -31,39 +53,68 @@ export const CategoryView: React.FC<CategoryViewProps> = ({
   };
   const catName = catNames[category];
 
-  // Add form fields
   const [appName, setAppName] = useState('');
   const [appUsername, setAppUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [appUrl, setAppUrl] = useState('');
   const [password, setPassword] = useState('');
+  const [remind6Months, setRemind6Months] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Decrypted passwords cache for toggle
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
+  const [searchTerm, setSearchTerm] = useState('');
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<number, string>>({});
+  const [loadingRevealId, setLoadingRevealId] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [deleteCandidateId, setDeleteCandidateId] = useState<string | null>(null);
+  const [deleteCandidateId, setDeleteCandidateId] = useState<number | null>(null);
 
-  const filteredAccounts = accounts.filter(a => a.accountType === category);
+  const filteredAccounts = accounts
+    .filter(a => a.accountType === category)
+    .filter(a => {
+      const q = searchTerm.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        a.appName.toLowerCase().includes(q) ||
+        a.appUsername.toLowerCase().includes(q) ||
+        a.email.toLowerCase().includes(q) ||
+        a.appUrl.toLowerCase().includes(q)
+      );
+    });
 
-  const handleTogglePassword = async (id: string, encrypted: string) => {
-    if (revealedPasswords[id]) {
-      const next = { ...revealedPasswords };
-      delete next[id];
-      setRevealedPasswords(next);
-    } else {
-      const plain = await decryptPassword(encrypted);
+  const handleTogglePassword = async (id: number) => {
+    if (revealedPasswords[id] !== undefined) {
+      setRevealedPasswords(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    setLoadingRevealId(id);
+    const plain = await onRevealPassword(id);
+    setLoadingRevealId(null);
+    if (plain !== null) {
       setRevealedPasswords(prev => ({ ...prev, [id]: plain }));
     }
   };
 
-  const handleCopyPassword = async (id: string, encrypted: string) => {
+  const handleCopyText = async (key: string, text: string) => {
+    if (!text) return;
     try {
-      const plain = revealedPasswords[id] || (await decryptPassword(encrypted));
-      await navigator.clipboard.writeText(plain);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch (e) {
-      console.error('Clipboard copy failed', e);
+      await navigator.clipboard.writeText(text);
+      setCopiedId(key);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
+
+  const handleCopyPassword = async (id: number) => {
+    const plain =
+      revealedPasswords[id] !== undefined
+        ? revealedPasswords[id]
+        : await onRevealPassword(id);
+    if (plain) {
+      await handleCopyText(`pw-${id}`, plain);
     }
   };
 
@@ -71,185 +122,160 @@ export const CategoryView: React.FC<CategoryViewProps> = ({
     e.preventDefault();
     if (!password) return;
     setIsSubmitting(true);
-    await onAddAccount({
+    const ok = await onAddAccount({
       accountType: category,
       appName: appName.trim(),
       appUsername: appUsername.trim(),
       email: email.trim(),
+      appUrl: appUrl.trim(),
       password,
+      remind6Months,
     });
-    setAppName('');
-    setAppUsername('');
-    setEmail('');
-    setPassword('');
     setIsSubmitting(false);
+    if (ok) {
+      setAppName('');
+      setAppUsername('');
+      setEmail('');
+      setAppUrl('');
+      setPassword('');
+    }
   };
 
   const passwordStrength = calculatePasswordStrength(password);
+  const strengthLabel = cleanStrengthLabel(passwordStrength.label);
+  const strengthColor = getStrengthAccent(passwordStrength.score, passwordStrength.color);
+
+  const renderCategoryIcon = () => {
+    if (category === 'تطبيق') return <Smartphone size={16} strokeWidth={1.6} aria-hidden="true" />;
+    if (category === 'بريد') return <Mail size={16} strokeWidth={1.6} aria-hidden="true" />;
+    return <Globe size={16} strokeWidth={1.6} aria-hidden="true" />;
+  };
 
   return (
     <main className="wrap">
-      <nav className="breadcrumb">
+      <nav className="breadcrumb" aria-label="مسار التنقل">
         <button type="button" onClick={() => onNavigate({ view: 'home' })}>
           الرئيسية
-        </button>{' '}
-        › <span>{catName}</span>
+        </button>
+        <span aria-hidden="true">/</span>
+        <span>{catName}</span>
       </nav>
 
-      {/* Add Account Card */}
-      <div className="card" style={{ marginBottom: '20px' }}>
-        <h1 className="card-title">➕ إضافة حساب جديد في {catName}</h1>
+      <header style={{ marginBottom: '20px' }}>
+        <h1 style={{ fontSize: '24px', fontWeight: 700, color: 'var(--heading)', marginBottom: '4px' }}>
+          {catName}
+        </h1>
+        <p style={{ fontSize: '13px', color: 'var(--muted)', fontVariantNumeric: 'tabular-nums' }}>
+          إجمالي الحسابات المحفوظة في هذا القسم · {accounts.filter(a => a.accountType === category).length} حساب
+        </p>
+      </header>
+
+      <section className="card" style={{ marginBottom: '20px' }}>
+        <h2 className="card-title">إضافة حساب جديد</h2>
         <form onSubmit={handleSubmit}>
           <div className="fgrid">
-            {category === 'بريد' ? (
-              <>
-                <div className="fg">
-                  <label>البريد الإلكتروني</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={e => setEmail(e.target.value)}
-                    placeholder="example@mail.com"
-                    required
-                  />
-                </div>
-                <div className="fg">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                    <label style={{ margin: 0 }}>كلمة المرور</label>
-                    {password && (
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: passwordStrength.color }}>
-                        {passwordStrength.label}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="أدخل كلمة المرور أو ولّدها أدناه"
-                    required
-                    autoComplete="off"
-                  />
-                  {password && (
-                    <div style={{ height: '3px', width: '100%', background: 'var(--ibr)', borderRadius: '2px', overflow: 'hidden', marginTop: '4px' }}>
-                      <div style={{ height: '100%', width: `${passwordStrength.percentage}%`, background: passwordStrength.color, transition: 'all 0.2s' }} />
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : category === 'تطبيق' ? (
-              <>
-                <div className="fg">
-                  <label>اسم التطبيق / الخدمة</label>
-                  <input
-                    type="text"
-                    value={appName}
-                    onChange={e => setAppName(e.target.value)}
-                    placeholder="مثال: تيليجرام"
-                    required
-                  />
-                </div>
-                <div className="fg">
-                  <label>البريد الإلكتروني</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={e => setEmail(e.target.value)}
-                    placeholder="example@mail.com"
-                  />
-                </div>
-                <div className="fg">
-                  <label>اسم المستخدم</label>
-                  <input
-                    type="text"
-                    value={appUsername}
-                    onChange={e => setAppUsername(e.target.value)}
-                    placeholder="اسم المستخدم"
-                    required
-                  />
-                </div>
-                <div className="fg">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                    <label style={{ margin: 0 }}>كلمة المرور</label>
-                    {password && (
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: passwordStrength.color }}>
-                        {passwordStrength.label}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="أدخل كلمة المرور أو ولّدها أدناه"
-                    required
-                    autoComplete="off"
-                  />
-                  {password && (
-                    <div style={{ height: '3px', width: '100%', background: 'var(--ibr)', borderRadius: '2px', overflow: 'hidden', marginTop: '4px' }}>
-                      <div style={{ height: '100%', width: `${passwordStrength.percentage}%`, background: passwordStrength.color, transition: 'all 0.2s' }} />
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="fg">
-                  <label>اسم الموقع / الخدمة</label>
-                  <input
-                    type="text"
-                    value={appName}
-                    onChange={e => setAppName(e.target.value)}
-                    placeholder="مثال: GitHub"
-                    required
-                  />
-                </div>
-                <div className="fg">
-                  <label>البريد الإلكتروني</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={e => setEmail(e.target.value)}
-                    placeholder="example@mail.com"
-                  />
-                </div>
-                <div className="fg">
-                  <label>اسم المستخدم</label>
-                  <input
-                    type="text"
-                    value={appUsername}
-                    onChange={e => setAppUsername(e.target.value)}
-                    placeholder="اسم المستخدم"
-                  />
-                </div>
-                <div className="fg">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
-                    <label style={{ margin: 0 }}>كلمة المرور</label>
-                    {password && (
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: passwordStrength.color }}>
-                        {passwordStrength.label}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="أدخل كلمة المرور أو ولّدها أدناه"
-                    required
-                    autoComplete="off"
-                  />
-                  {password && (
-                    <div style={{ height: '3px', width: '100%', background: 'var(--ibr)', borderRadius: '2px', overflow: 'hidden', marginTop: '4px' }}>
-                      <div style={{ height: '100%', width: `${passwordStrength.percentage}%`, background: passwordStrength.color, transition: 'all 0.2s' }} />
-                    </div>
-                  )}
-                </div>
-              </>
+            {category !== 'بريد' && (
+              <div className="fg">
+                <label>{category === 'تطبيق' ? 'اسم التطبيق / الخدمة' : 'اسم الموقع / الخدمة'}</label>
+                <input
+                  type="text"
+                  value={appName}
+                  onChange={e => setAppName(e.target.value)}
+                  placeholder={category === 'تطبيق' ? 'مثال: Telegram' : 'مثال: GitHub'}
+                  required
+                />
+              </div>
             )}
+
+            <div className="fg">
+              <label>البريد الإلكتروني</label>
+              <input
+                type="email"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                placeholder="example@mail.com"
+                required={category === 'بريد'}
+              />
+            </div>
+
+            {category !== 'بريد' && (
+              <div className="fg">
+                <label>اسم المستخدم</label>
+                <input
+                  type="text"
+                  value={appUsername}
+                  onChange={e => setAppUsername(e.target.value)}
+                  placeholder="اسم المستخدم"
+                  required={category === 'تطبيق'}
+                />
+              </div>
+            )}
+
+            {category === 'موقع' && (
+              <div className="fg">
+                <label>رابط الموقع (اختياري)</label>
+                <input
+                  type="url"
+                  value={appUrl}
+                  onChange={e => setAppUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  dir="ltr"
+                />
+              </div>
+            )}
+
+            <div className="fg">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: '6px',
+                  gap: '8px',
+                }}
+              >
+                <label style={{ margin: 0 }}>كلمة المرور</label>
+                {password && (
+                  <span className="ui-strength-label" style={{ color: strengthColor }}>
+                    <ShieldCheck size={13} strokeWidth={1.85} aria-hidden="true" />
+                    <span>{strengthLabel}</span>
+                  </span>
+                )}
+              </div>
+              <input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="أدخل كلمة المرور أو ولّدها أدناه"
+                required
+                autoComplete="new-password"
+              />
+              {password && (
+                <div className="gen-strength-track" style={{ marginTop: '6px' }}>
+                  <div
+                    className="gen-strength-fill"
+                    style={{ width: `${passwordStrength.percentage}%`, backgroundColor: strengthColor }}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Password Generator Utility */}
+          <div style={{ margin: '4px 0 12px' }}>
+            <label className="ui-check-label">
+              <input
+                type="checkbox"
+                className="ui-check-input"
+                checked={remind6Months}
+                onChange={e => setRemind6Months(e.target.checked)}
+              />
+              <span className="ui-check-box" aria-hidden="true">
+                {remind6Months && <Check size={11} strokeWidth={2.2} />}
+              </span>
+              <span>تذكيري بمراجعة كلمة المرور بعد 6 أشهر</span>
+            </label>
+          </div>
+
           <PasswordGeneratorUtility onApplyPassword={pwd => setPassword(pwd)} />
 
           <button
@@ -258,138 +284,178 @@ export const CategoryView: React.FC<CategoryViewProps> = ({
             style={{ marginTop: '8px' }}
             disabled={isSubmitting}
           >
-            {isSubmitting ? 'جارٍ الحفظ...' : 'حفظ الحساب'}
+            {isSubmitting ? 'جارٍ التشفير والحفظ...' : 'حفظ الحساب'}
           </button>
         </form>
-      </div>
+      </section>
 
-      {/* Accounts List Table Card */}
-      <div className="card">
-        <h2 className="card-title">📋 الحسابات المحفوظة ({filteredAccounts.length})</h2>
-        <div className="tbl-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style={{ width: '40px' }}>#</th>
-                {category === 'بريد' ? (
-                  <>
-                    <th>البريد الإلكتروني</th>
-                    <th>كلمة المرور</th>
-                  </>
-                ) : (
-                  <>
-                    <th>الاسم / الخدمة</th>
-                    <th>البريد</th>
-                    <th>اسم المستخدم</th>
-                    <th>كلمة المرور</th>
-                  </>
-                )}
-                <th style={{ width: '150px' }}>الإجراءات</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredAccounts.length === 0 ? (
-                <tr>
-                  <td colSpan={category === 'بريد' ? 4 : 6} style={{ color: 'var(--muted)', padding: '28px' }}>
-                    لا توجد حسابات بعد. أضف حسابك الأول من النموذج أعلاه.
-                  </td>
-                </tr>
-              ) : (
-                filteredAccounts.map((acc, index) => {
-                  const isRevealed = !!revealedPasswords[acc.id];
-                  const plainVal = revealedPasswords[acc.id] || '••••••••';
-                  return (
-                    <tr key={acc.id}>
-                      <td style={{ color: 'var(--muted)' }}>{index + 1}</td>
-                      {category === 'بريد' ? (
-                        <td style={{ fontWeight: 700, color: 'var(--heading)' }}>
-                          {acc.email || '-'}
-                        </td>
-                      ) : (
-                        <>
-                          <td style={{ fontWeight: 700, color: 'var(--heading)' }}>
-                            {acc.appName || '-'}
-                          </td>
-                          <td>{acc.email || '-'}</td>
-                          <td>{acc.appUsername || '-'}</td>
-                        </>
-                      )}
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                          <span
-                            style={{
-                              fontFamily: isRevealed ? 'monospace' : 'inherit',
-                              letterSpacing: isRevealed ? '1px' : '2px',
-                              minWidth: '70px',
-                            }}
-                          >
-                            {plainVal}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => handleTogglePassword(acc.id, acc.encryptedPassword)}
-                            aria-label="إظهار كلمة المرور"
-                          >
-                            {isRevealed ? 'إخفاء' : 'إظهار'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => handleCopyPassword(acc.id, acc.encryptedPassword)}
-                            title="نسخ كلمة المرور"
-                          >
-                            {copiedId === acc.id ? 'تم النسخ ✓' : 'نسخ'}
-                          </button>
-                        </div>
-                      </td>
-                      <td className="td-act">
-                        <button
-                          type="button"
-                          className="btn btn-info btn-sm"
-                          onClick={() => onNavigate({ view: 'edit', accountId: acc.id })}
-                        >
-                          تعديل
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => setDeleteCandidateId(acc.id)}
-                        >
-                          حذف
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      <section className="card">
+        <div className="vault-toolbar">
+          <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', margin: 0 }}>
+            الحسابات المحفوظة ·{' '}
+            <span style={{ color: 'var(--muted)', fontWeight: 500, fontVariantNumeric: 'tabular-nums' }}>
+              {filteredAccounts.length}
+            </span>
+          </h2>
+          <div className="vault-search-wrap">
+            <Search size={15} strokeWidth={1.7} className="vault-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              className="vault-search-input"
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              placeholder="بحث في الحسابات..."
+              aria-label="بحث في الحسابات"
+            />
+          </div>
         </div>
-      </div>
 
-      {/* Delete Confirmation Modal */}
-      {deleteCandidateId && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.7)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 999,
-            padding: '16px',
-          }}
-        >
-          <div className="card" style={{ maxWidth: '400px', width: '100%', textAlign: 'center' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--heading)', marginBottom: '12px' }}>
-              تأكيد الحذف
-            </h3>
-            <p style={{ fontSize: '14px', color: 'var(--text)', marginBottom: '20px' }}>
-              هل أنت متأكد من رغبتك في حذف هذا الحساب؟ لا يمكن التراجع عن هذا الإجراء.
-            </p>
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+        <div className="vault-list">
+          {filteredAccounts.length === 0 ? (
+            <div className="vault-empty">
+              لا توجد حسابات مطابقة بعد. أضف أول حساب من النموذج أعلاه.
+            </div>
+          ) : (
+            filteredAccounts.map(acc => {
+              const isRevealed = revealedPasswords[acc.id] !== undefined;
+              const displayPass = isRevealed ? revealedPasswords[acc.id] : '••••••••••••';
+              const ageInfo = checkPasswordAge(acc.passwordUpdatedAt || acc.createdAt);
+              const primaryTitle = category === 'بريد' ? acc.email || 'بريد إلكتروني' : acc.appName || acc.email || 'حساب محفوظ';
+
+              return (
+                <article key={acc.id} className="vault-row">
+                  <div className="vault-row-main">
+                    <span className="vault-row-icon">{renderCategoryIcon()}</span>
+                    <div className="vault-row-text">
+                      <div className="vault-row-title">{primaryTitle}</div>
+                      {category !== 'بريد' && acc.appUrl && (
+                        <div className="vault-row-sub" dir="ltr" style={{ textAlign: 'right' }}>
+                          {acc.appUrl.replace(/^https?:\/\//, '')}
+                        </div>
+                      )}
+                      {acc.remind6Months && ageInfo.isOlderThan6Months && (
+                        <div className="vault-row-note">
+                          <AlertTriangle size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <span>مرّ أكثر من 6 أشهر على التحديث</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="vault-row-meta">
+                    {acc.appUsername && (
+                      <button
+                        type="button"
+                        className="vault-copy-inline"
+                        onClick={() => handleCopyText(`user-${acc.id}`, acc.appUsername)}
+                        title="نسخ اسم المستخدم"
+                      >
+                        <span className="vault-copy-text">{acc.appUsername}</span>
+                        {copiedId === `user-${acc.id}` ? (
+                          <Check size={12} strokeWidth={2} style={{ color: '#10B981', flexShrink: 0 }} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} strokeWidth={1.6} style={{ flexShrink: 0 }} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                    {acc.email && category !== 'بريد' && (
+                      <button
+                        type="button"
+                        className="vault-copy-inline"
+                        onClick={() => handleCopyText(`email-${acc.id}`, acc.email)}
+                        title="نسخ البريد الإلكتروني"
+                      >
+                        <span className="vault-copy-text">{acc.email}</span>
+                        {copiedId === `email-${acc.id}` ? (
+                          <Check size={12} strokeWidth={2} style={{ color: '#10B981', flexShrink: 0 }} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} strokeWidth={1.6} style={{ flexShrink: 0 }} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                    {!acc.appUsername && category === 'بريد' && (
+                      <button
+                        type="button"
+                        className="vault-copy-inline"
+                        onClick={() => handleCopyText(`email-${acc.id}`, acc.email)}
+                        title="نسخ البريد الإلكتروني"
+                      >
+                        <span className="vault-copy-text">نسخ البريد</span>
+                        {copiedId === `email-${acc.id}` ? (
+                          <Check size={12} strokeWidth={2} style={{ color: '#10B981', flexShrink: 0 }} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} strokeWidth={1.6} style={{ flexShrink: 0 }} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="vault-row-password">
+                    <span className="vault-pw-value" title={isRevealed ? displayPass : 'كلمة مرور مخفية'}>
+                      {displayPass}
+                    </span>
+                    <button
+                      type="button"
+                      className="nav-icon-btn"
+                      style={{ width: '32px', height: '32px' }}
+                      onClick={() => handleTogglePassword(acc.id)}
+                      disabled={loadingRevealId === acc.id}
+                      aria-label={isRevealed ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      title={isRevealed ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    >
+                      {isRevealed ? (
+                        <EyeOff size={14} strokeWidth={1.7} aria-hidden="true" />
+                      ) : (
+                        <Eye size={14} strokeWidth={1.7} aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="nav-icon-btn"
+                      style={{ width: '32px', height: '32px' }}
+                      onClick={() => handleCopyPassword(acc.id)}
+                      aria-label="نسخ كلمة المرور"
+                      title="نسخ كلمة المرور"
+                    >
+                      {copiedId === `pw-${acc.id}` ? (
+                        <Check size={14} strokeWidth={2} style={{ color: '#10B981' }} aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} strokeWidth={1.7} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="vault-row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => onNavigate({ view: 'edit', accountId: acc.id })}
+                    >
+                      <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <span>تعديل</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => setDeleteCandidateId(acc.id)}
+                    >
+                      <Trash2 size={13} strokeWidth={1.7} aria-hidden="true" />
+                      <span>حذف</span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {deleteCandidateId !== null && (
+        <div className="flat-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+          <div className="flat-modal-card">
+            <h3 id="delete-modal-title">تأكيد الحذف</h3>
+            <p>هل أنت متأكد من حذف هذا الحساب نهائياً؟ لا يمكن التراجع عن هذا الإجراء.</p>
+            <div className="flat-modal-actions">
               <button
                 type="button"
                 className="btn btn-danger btn-sm"

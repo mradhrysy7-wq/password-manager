@@ -1,22 +1,27 @@
 export type AccountType = 'تطبيق' | 'بريد' | 'موقع';
+export type UserRole = 'user' | 'admin';
 
 export interface User {
-  id: string;
+  id: number;
   username: string;
-  passwordHash: string;
-  email?: string;
+  email: string;
+  role: UserRole;
   createdAt: string;
+  accountsCount?: number;
 }
 
 export interface AppAccount {
-  id: string;
-  userId: string;
+  id: number;
+  userId: number;
   accountType: AccountType;
-  appName?: string;
-  appUsername?: string;
-  email?: string;
-  encryptedPassword: string;
+  appName: string;
+  appUsername: string;
+  email: string;
+  appUrl: string;
+  hasPassword: boolean;
+  remind6Months: boolean;
   createdAt: string;
+  passwordUpdatedAt: string;
 }
 
 export interface BlogPost {
@@ -33,7 +38,7 @@ export type ViewState =
   | { view: 'home' }
   | { view: 'auth'; initialTab?: 'login' | 'register' }
   | { view: 'category'; category: AccountType }
-  | { view: 'edit'; accountId: string }
+  | { view: 'edit'; accountId: number }
   | { view: 'settings' }
   | { view: 'admin' }
   | { view: 'blog' }
@@ -60,4 +65,3 @@ export interface ContactMessage {
   createdAt: string;
   read?: boolean;
 }
-

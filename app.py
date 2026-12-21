@@ -1,1348 +1,1383 @@
 """
-مدير الحسابات الشامل - نظام آمن لإدارة كلمات المرور
+مدير الحسابات الشامل - خادم API آمن (Flask) وخدمة واجهة React المبنية (SPA)
 """
+from __future__ import annotations
+
+import functools
+import hmac
 import json
 import os
+import re
+import secrets
 import sqlite3
+import sys
 import time
+import urllib.error
 import urllib.request
-from datetime import datetime
-from cryptography.fernet import Fernet
-from flask import Flask, flash, get_flashed_messages, jsonify, redirect, request, session
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from cryptography.fernet import Fernet, InvalidToken
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    request,
+    send_from_directory,
+    session,
+)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'morad_super_secure_key_2026')
+
+# ==============================================================================
+# 1. CONFIGURATION & ENVIRONMENT VARIABLES
+# ==============================================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_dotenv_file(dotenv_path: Path) -> None:
+    """Load simple KEY=VALUE entries from a local .env file without overriding existing env vars."""
+    if not dotenv_path.is_file():
+        return
+    try:
+        for raw_line in dotenv_path.read_text(encoding='utf-8').splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except OSError:
+        return
+
+
+_load_dotenv_file(BASE_DIR / '.env')
+
+APP_ENV = os.environ.get('APP_ENV', 'development').strip().lower()
+IS_PRODUCTION = APP_ENV == 'production'
 
 SITE_NAME = 'مدير الحسابات الشامل'
-CONTACT_EMAIL = 'mradhrysy7@gmail.com'
+SITE_URL = os.environ.get('SITE_URL', 'https://password-manager-g47g.onrender.com').rstrip('/')
+CONTACT_EMAIL = os.environ.get('CONTACT_EMAIL', '').strip()
+ENABLE_FORMSUBMIT_RELAY = os.environ.get('ENABLE_FORMSUBMIT_RELAY', 'false').strip().lower() == 'true'
 
-# Encryption
-KEY_FILE = 'secret.key'
-if os.path.exists(KEY_FILE):
-    with open(KEY_FILE, 'rb') as kf:
-        ENCRYPTION_KEY = kf.read()
-else:
-    ENCRYPTION_KEY = Fernet.generate_key()
-    with open(KEY_FILE, 'wb') as kf:
-        kf.write(ENCRYPTION_KEY)
+SESSION_TIMEOUT_SECONDS = int(os.environ.get('SESSION_TIMEOUT_SECONDS', '900'))
+EXTENSION_TOKEN_TTL_SECONDS = int(os.environ.get('EXTENSION_TOKEN_TTL_SECONDS', str(7 * 86400)))
 
-cipher_suite = Fernet(ENCRYPTION_KEY)
+DATABASE_PATH = os.environ.get('DATABASE_PATH', str(BASE_DIR / 'database_app_details.db'))
+DIST_DIR = (BASE_DIR / 'dist').resolve()
+PUBLIC_DIR = (BASE_DIR / 'public').resolve()
+
+VALID_ACCOUNT_TYPES = {'تطبيق', 'بريد', 'موقع'}
+USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.\-]{3,32}$')
+EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+DEFAULT_ARTICLE_SLUGS = [
+    'how-to-create-strong-password',
+    'two-factor-authentication-guide',
+    'password-manager-benefits',
+    'email-security-tips',
+    'cybersecurity-for-beginners',
+    'protect-social-media-accounts',
+]
+
+
+def _require_secret(name: str, dev_factory: Callable[[], str]) -> str:
+    value = os.environ.get(name, '').strip()
+    if value:
+        return value
+    if IS_PRODUCTION:
+        print(
+            f'FATAL: Missing required environment variable "{name}" in production mode. '
+            f'Set "{name}" in your hosting environment before starting the server.',
+            file=sys.stderr,
+        )
+        raise RuntimeError(f'Missing required environment variable: {name}')
+    return dev_factory()
+
+
+def _load_allowed_origins() -> set[str]:
+    raw = os.environ.get('ALLOWED_ORIGINS', '').strip()
+    origins = {SITE_URL} if SITE_URL else set()
+    if not IS_PRODUCTION:
+        origins.update({'http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:5000', 'http://127.0.0.1:5000'})
+    if raw:
+        for item in raw.split(','):
+            cleaned = item.strip().rstrip('/')
+            if cleaned and cleaned != '*':
+                origins.add(cleaned)
+    return origins
+
+
+SECRET_KEY = _require_secret('SECRET_KEY', lambda: secrets.token_hex(32))
+RAW_ENCRYPTION_KEY = _require_secret('ENCRYPTION_KEY', lambda: Fernet.generate_key().decode('utf-8'))
+
+try:
+    cipher_suite = Fernet(RAW_ENCRYPTION_KEY.encode('utf-8'))
+except Exception as exc:
+    print(
+        'FATAL: Invalid ENCRYPTION_KEY format. Generate a valid Fernet key using: '
+        'python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"',
+        file=sys.stderr,
+    )
+    raise RuntimeError('Invalid ENCRYPTION_KEY format') from exc
+
+ALLOWED_ORIGINS = _load_allowed_origins()
+
+app = Flask(__name__, static_folder=None)
+app.secret_key = SECRET_KEY
+app.config.update(
+    SESSION_COOKIE_NAME='pwm_session',
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=IS_PRODUCTION,
+    SESSION_COOKIE_SAMESITE='Lax',
+    PERMANENT_SESSION_LIFETIME=SESSION_TIMEOUT_SECONDS,
+    MAX_CONTENT_LENGTH=1 * 1024 * 1024,  # 1 MB request size limit
+)
+
+# Simple in-memory per-IP login rate limiter (5-minute rolling window)
+_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+_LOGIN_WINDOW_SECONDS = 300
+_LOGIN_MAX_ATTEMPTS = 15
+
+
+# ==============================================================================
+# 2. ENCRYPTION & TOKEN HELPERS
+# ==============================================================================
 
 def encrypt_password(plain: str) -> str:
     if not plain:
         return ''
-    return cipher_suite.encrypt(plain.encode()).decode()
+    return cipher_suite.encrypt(plain.encode('utf-8')).decode('utf-8')
+
 
 def decrypt_password(enc: str) -> str:
     if not enc:
         return ''
     try:
-        return cipher_suite.decrypt(enc.encode()).decode()
-    except Exception:
-        return '[خطأ في فك التشفير]'
+        return cipher_suite.decrypt(enc.encode('utf-8')).decode('utf-8')
+    except (InvalidToken, ValueError, TypeError):
+        return ''
 
-# Database
-DB_PATH = os.path.join(os.getcwd(), 'database_app_details.db')
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
+def make_extension_token(user_id: int, token_version: int) -> str:
+    payload = json.dumps({
+        'uid': user_id,
+        'tv': token_version,
+        'exp': int(time.time()) + EXTENSION_TOKEN_TTL_SECONDS,
+        'scope': 'extension',
+    }, separators=(',', ':'))
+    return cipher_suite.encrypt(payload.encode('utf-8')).decode('utf-8')
+
+
+def parse_extension_token(token: str) -> dict[str, Any] | None:
+    if not token or len(token) > 1024:
+        return None
+    try:
+        decoded = cipher_suite.decrypt(token.encode('utf-8')).decode('utf-8')
+        data = json.loads(decoded)
+    except (InvalidToken, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get('scope') != 'extension':
+        return None
+    if int(data.get('exp', 0)) <= int(time.time()):
+        return None
+    if not isinstance(data.get('uid'), int) or not isinstance(data.get('tv'), int):
+        return None
+    return data
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def extract_domain(url: str) -> str:
+    if not url:
+        return ''
+    candidate = url.strip().lower()
+    if '://' not in candidate:
+        candidate = 'https://' + candidate
+    try:
+        parsed = urlparse(candidate)
+        host = (parsed.hostname or '').lower()
+    except ValueError:
+        return ''
+    if host.startswith('www.'):
+        host = host[4:]
+    return host
+
+
+def _sanitize_url(url: str) -> str:
+    cleaned = (url or '').strip()
+    if not cleaned:
+        return ''
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {'http', 'https'}:
+        return ''
+    return cleaned[:500]
+
+
+def _check_rate_limit(client_key: str) -> bool:
+    now = time.time()
+    attempts = [ts for ts in _LOGIN_ATTEMPTS.get(client_key, []) if now - ts < _LOGIN_WINDOW_SECONDS]
+    if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
+        _LOGIN_ATTEMPTS[client_key] = attempts
+        return False
+    attempts.append(now)
+    _LOGIN_ATTEMPTS[client_key] = attempts
+    return True
+
+
+def _clear_rate_limit(client_key: str) -> None:
+    _LOGIN_ATTEMPTS.pop(client_key, None)
+
+
+# ==============================================================================
+# 3. DATABASE LAYER (SQLite with parameterized queries & safe migrations)
+# ==============================================================================
+
+def get_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DATABASE_PATH, timeout=10.0)
+    conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON;')
     return conn
 
-def init_db():
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    rows = conn.execute(f'PRAGMA table_info({table})').fetchall()
+    existing_cols = {row['name'] for row in rows}
+    if column not in existing_cols:
+        conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+
+
+def init_db() -> None:
+    db_parent = Path(DATABASE_PATH).resolve().parent
+    db_parent.mkdir(parents=True, exist_ok=True)
     conn = get_db()
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            email TEXT
-        )""")
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS app_accounts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            app_name TEXT,
-            account_type TEXT,
-            app_username TEXT,
-            email TEXT,
-            password TEXT,
-            app_url TEXT,
-            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-        )""")
-    # Ensure app_url column exists for backward compatibility
     try:
-        c.execute("ALTER TABLE app_accounts ADD COLUMN app_url TEXT")
-    except Exception:
-        pass
-    conn.commit()
-    conn.close()
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                email TEXT DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'user',
+                token_version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                app_name TEXT NOT NULL DEFAULT '',
+                account_type TEXT NOT NULL DEFAULT 'موقع',
+                app_username TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                password TEXT NOT NULL DEFAULT '',
+                app_url TEXT NOT NULL DEFAULT '',
+                remind_6_months INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT '',
+                password_updated_at TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS contact_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'استفسار عام',
+                subject TEXT NOT NULL,
+                message TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        # Backward-compatible migrations for pre-existing databases
+        _ensure_column(conn, 'users', 'role', "TEXT NOT NULL DEFAULT 'user'")
+        _ensure_column(conn, 'users', 'token_version', 'INTEGER NOT NULL DEFAULT 1')
+        _ensure_column(conn, 'users', 'created_at', "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, 'app_accounts', 'app_url', "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, 'app_accounts', 'remind_6_months', 'INTEGER NOT NULL DEFAULT 0')
+        _ensure_column(conn, 'app_accounts', 'created_at', "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, 'app_accounts', 'password_updated_at', "TEXT NOT NULL DEFAULT ''")
+
+        # Optional environment-configured admin account (server-side only, never hardcoded)
+        admin_username = os.environ.get('ADMIN_USERNAME', '').strip()
+        admin_password = os.environ.get('ADMIN_PASSWORD', '')
+        if admin_username and admin_password and len(admin_password) >= 8:
+            existing = conn.execute(
+                'SELECT id FROM users WHERE lower(username)=lower(?)',
+                (admin_username,),
+            ).fetchone()
+            hashed = generate_password_hash(admin_password)
+            if existing:
+                conn.execute(
+                    "UPDATE users SET password_hash=?, role='admin' WHERE id=?",
+                    (hashed, existing['id']),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO users (username, password_hash, email, role, created_at) VALUES (?, ?, ?, 'admin', ?)",
+                    (admin_username, hashed, CONTACT_EMAIL, _utc_now_iso()),
+                )
+
+        conn.commit()
+    finally:
+        conn.close()
+
 
 init_db()
 
-def make_token(user_id: int, username: str) -> str:
-    payload = json.dumps({'uid': user_id, 'u': username, 't': int(time.time())})
-    return cipher_suite.encrypt(payload.encode()).decode()
 
-def parse_token(token: str):
-    if not token:
-        return None
-    try:
-        data = json.loads(cipher_suite.decrypt(token.encode()).decode())
-        # Token valid for 30 days
-        if time.time() - data.get('t', 0) > 30 * 86400:
-            return None
-        return data
-    except Exception:
-        return None
+# ==============================================================================
+# 4. AUTHENTICATION, AUTHORIZATION & CSRF PROTECTION
+# ==============================================================================
 
-def get_current_user_from_req():
-    auth = request.headers.get('Authorization', '')
-    if auth.startswith('Bearer '):
-        token = auth.split(' ', 1)[1].strip()
-        parsed = parse_token(token)
-        if parsed and 'uid' in parsed:
-            conn = get_db()
-            user = conn.execute('SELECT id, username, email FROM users WHERE id=?', (parsed['uid'],)).fetchone()
-            conn.close()
-            if user:
-                return {'id': user[0], 'username': user[1], 'email': user[2]}
-    if 'user_id' in session:
+def _serialize_user(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        'id': row['id'],
+        'username': row['username'],
+        'email': row['email'] or '',
+        'role': row['role'] or 'user',
+        'createdAt': row['created_at'] or '',
+    }
+
+
+def _serialize_account_metadata(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        'id': row['id'],
+        'userId': row['user_id'],
+        'accountType': row['account_type'] or 'موقع',
+        'appName': row['app_name'] or '',
+        'appUsername': row['app_username'] or '',
+        'email': row['email'] or '',
+        'appUrl': row['app_url'] or '',
+        'hasPassword': bool(row['password']),
+        'remind6Months': bool(row['remind_6_months']),
+        'createdAt': row['created_at'] or '',
+        'passwordUpdatedAt': row['password_updated_at'] or row['created_at'] or '',
+    }
+
+
+def get_current_user() -> tuple[dict[str, Any] | None, str]:
+    """Return (user_dict, auth_source) where auth_source is 'bearer', 'session', or ''."""
+    auth_header = request.headers.get('Authorization', '')
+    if auth_header.startswith('Bearer '):
+        raw_token = auth_header.split(' ', 1)[1].strip()
+        parsed = parse_extension_token(raw_token)
+        if not parsed:
+            return None, ''
         conn = get_db()
-        user = conn.execute('SELECT id, username, email FROM users WHERE id=?', (session['user_id'],)).fetchone()
-        conn.close()
-        if user:
-            return {'id': user[0], 'username': user[1], 'email': user[2]}
-    return None
+        try:
+            row = conn.execute(
+                'SELECT id, username, email, role, token_version, created_at FROM users WHERE id=?',
+                (parsed['uid'],),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row and row['token_version'] == parsed['tv']:
+            return _serialize_user(row), 'bearer'
+        return None, ''
 
-@app.before_request
-def session_guard():
-    if request.path.startswith('/api/') or request.method == 'OPTIONS':
-        return None
-    if 'user_id' in session:
+    uid = session.get('user_id')
+    if uid is not None:
         now = time.time()
-        if now - session.get('last_active', now) > 900:
+        last_active = float(session.get('last_active', now))
+        if now - last_active > SESSION_TIMEOUT_SECONDS:
             session.clear()
-            return redirect('/')
-        session['last_active'] = now
+            return None, ''
+        conn = get_db()
+        try:
+            row = conn.execute(
+                'SELECT id, username, email, role, token_version, created_at FROM users WHERE id=?',
+                (uid,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row and row['token_version'] == session.get('token_version', row['token_version']):
+            session['last_active'] = now
+            return _serialize_user(row), 'session'
+        session.clear()
+
+    return None, ''
+
+
+def _is_csrf_safe() -> bool:
+    """Validate Origin/Host and custom header for cookie-authenticated state-changing requests."""
+    if request.method not in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        return True
+    # Requests carrying an explicit Bearer token are immune to cookie CSRF
+    if request.headers.get('Authorization', '').startswith('Bearer '):
+        return True
+    origin = request.headers.get('Origin', '').rstrip('/')
+    if origin:
+        expected_host = request.headers.get('X-Forwarded-Host') or request.host
+        parsed_origin = urlparse(origin)
+        if parsed_origin.netloc == expected_host or origin in ALLOWED_ORIGINS:
+            return True
+        return False
+    # Fall back to requiring a non-simple header for non-Origin requests
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        return True
+    return request.path in {'/api/auth/login', '/api/auth/register', '/api/extension/login', '/api/contact'}
+
+
+def require_auth(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        user, auth_source = get_current_user()
+        if not user:
+            return jsonify({'success': False, 'error': 'يجب تسجيل الدخول للوصول إلى هذا المورد.'}), 401
+        if auth_source == 'session' and not _is_csrf_safe():
+            return jsonify({'success': False, 'error': 'تم رفض الطلب لأسباب أمنية (تحقق CSRF).'}), 403
+        request.current_user = user  # type: ignore[attr-defined]
+        request.auth_source = auth_source  # type: ignore[attr-defined]
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def require_admin(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        user, auth_source = get_current_user()
+        if not user:
+            return jsonify({'success': False, 'error': 'يجب تسجيل الدخول أولاً.'}), 401
+        if user.get('role') != 'admin':
+            return jsonify({'success': False, 'error': 'غير مصرح. هذه العملية مخصصة للمشرفين فقط.'}), 403
+        if auth_source == 'session' and not _is_csrf_safe():
+            return jsonify({'success': False, 'error': 'تم رفض الطلب لأسباب أمنية (تحقق CSRF).'}), 403
+        request.current_user = user  # type: ignore[attr-defined]
+        request.auth_source = auth_source  # type: ignore[attr-defined]
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+# ==============================================================================
+# 5. SECURITY HEADERS, CSP & SCOPED CORS
+# ==============================================================================
+
+def _is_origin_allowed(origin: str) -> bool:
+    if not origin:
+        return False
+    normalized = origin.rstrip('/')
+    if normalized in ALLOWED_ORIGINS:
+        return True
+    # Allow browser extension origins strictly on /api/extension/* Bearer-token routes
+    if request.path.startswith('/api/extension/') and normalized.startswith(('chrome-extension://', 'moz-extension://')):
+        return True
+    return False
+
 
 @app.after_request
-def add_cors_headers(response):
+def apply_security_headers(response: Response) -> Response:
+    # Scoped CORS (never wildcard '*' on authenticated routes)
     if request.path.startswith('/api/'):
-        response.headers['Access-Control-Allow-Origin'] = '*'
-        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
-        response.headers['Access-Control-Max-Age'] = '86400'
+        origin = request.headers.get('Origin', '').rstrip('/')
+        if _is_origin_allowed(origin):
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Vary'] = 'Origin'
+            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
+            if not request.path.startswith('/api/extension/'):
+                response.headers['Access-Control-Allow-Credentials'] = 'true'
+            response.headers['Access-Control-Max-Age'] = '86400'
+        response.headers['Cache-Control'] = 'no-store'
+
+    # Baseline HTTP security headers
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+    response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=(), payment=()'
+
+    # Content Security Policy isolating private vault views from untrusted third-party scripts
+    connect_sources = ["'self'", 'https://formsubmit.co']
+    if not IS_PRODUCTION:
+        connect_sources.extend(['http://localhost:5000', 'http://127.0.0.1:5000'])
+    csp = (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "font-src 'self' data:; "
+        f"connect-src {' '.join(connect_sources)}; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+    response.headers['Content-Security-Policy'] = csp
+
+    if IS_PRODUCTION:
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+
     return response
 
-BASE_CSS = """
-<style>
-:root{--bg:#0B141C;--card:#152432;--text:#A3B5BC;--heading:#F1F5F9;--ibg:#0F1D28;--ibr:#374D5E;--itxt:#F8FAFC;--btn:#10B981;--bth:#059669;--brd:#283C4C;--danger:#EF4444;--info:#0284C7;--muted:#82949E;--accent:#38BDF8;}
-.light-theme{--bg:#F8FAFC;--card:#FFFFFF;--text:#334155;--heading:#0F172A;--ibg:#FFFFFF;--ibr:#CBD5E1;--itxt:#0F172A;--btn:#10B981;--bth:#059669;--brd:#E2E8F0;--danger:#EF4444;--info:#0284C7;--muted:#64748B;--accent:#0284C7;}
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);background-image:radial-gradient(ellipse 90% 50% at 50% -10%,rgba(30,58,82,.45),transparent 75%);background-attachment:fixed;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;line-height:1.6;direction:rtl;transition:background .2s,color .2s;}
-.light-theme body{background-image:radial-gradient(ellipse 90% 50% at 50% -10%,rgba(224,231,255,.4),transparent 75%);}
-a{color:inherit;text-decoration:none}
-.site-nav{background:rgba(14,25,35,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--brd);padding:0 20px;display:flex;align-items:center;justify-content:space-between;height:60px;position:sticky;top:0;z-index:200;box-shadow:0 4px 16px rgba(0,0,0,.3);}
-.light-theme .site-nav{background:rgba(255,255,255,.92);box-shadow:0 2px 10px rgba(0,0,0,.05);}
-.nav-logo{font-size:18px;font-weight:800;color:var(--heading);display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;transition:transform .2s cubic-bezier(0.16,1,0.3,1);}
-.nav-logo:hover{transform:scale(1.02);}
-.nav-logo:active{transform:scale(0.97);}
-.nav-links{display:flex;gap:8px;align-items:center;}
-.nav-links a,.nav-links button{font-size:13px;color:var(--text);padding:7px 13px;border-radius:7px;border:none;background:none;cursor:pointer;white-space:nowrap;font-family:inherit;user-select:none;transition:transform .16s cubic-bezier(0.16,1,0.3,1),background .2s,color .2s;}
-.nav-links a:hover,.nav-links button:hover{background:rgba(40,60,76,.6);color:var(--heading);transform:translateY(-1px);}
-.nav-links a:active,.nav-links button:active{transform:scale(0.95);}
-.light-theme .nav-links a:hover,.light-theme .nav-links button:hover{background:#f1f5f9;color:var(--heading);transform:translateY(-1px);}
-.nav-cta{background:var(--btn)!important;color:#fff!important;font-weight:700}
-.nav-cta:hover{background:var(--bth)!important;}
-.wrap{max-width:980px;margin:0 auto;padding:28px 18px}
-.wrap-narrow{max-width:720px;margin:0 auto;padding:28px 18px}
-.card{background:var(--card);border:1px solid var(--brd);border-radius:14px;padding:26px;box-shadow:0 8px 24px -4px rgba(6,20,27,.4);}
-.light-theme .card{box-shadow:0 4px 18px rgba(0,0,0,.06);}
-.card+.card{margin-top:20px}
-.card-title{font-size:16px;font-weight:700;color:var(--heading);border-bottom:2px solid var(--brd);padding-bottom:10px;margin-bottom:18px;}
-.card-add-account,.card-transparent{background:rgba(21,36,50,.45)!important;border:1px solid rgba(74,92,106,.45)!important;box-shadow:0 10px 30px rgba(6,20,27,.35),inset 0 1px 0 rgba(255,255,255,.05)!important;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);}
-.light-theme .card-add-account,.light-theme .card-transparent{background:rgba(255,255,255,.75)!important;border-color:#cbd5e1!important;box-shadow:0 8px 24px rgba(0,0,0,.05)!important;}
-.card-add-account .pwd-gen-box,.card-transparent .pwd-gen-box{background:rgba(24,43,60,.55);border:1px solid rgba(74,92,106,.45);border-radius:10px;}
-.light-theme .card-add-account .pwd-gen-box,.light-theme .card-transparent .pwd-gen-box{background:#f1f5f9;border-color:#cbd5e1;}
-.card-add-account .fg input,.card-add-account .fg textarea,.card-transparent .fg input,.card-transparent .fg textarea{background:rgba(15,29,40,.7);border:1px solid rgba(74,92,106,.55);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);color:var(--itxt);}
-.light-theme .card-add-account .fg input,.light-theme .card-add-account .fg textarea,.light-theme .card-transparent .fg input,.light-theme .card-transparent .fg textarea{background:#ffffff;border-color:#cbd5e1;color:#0f172a;}
-.card-add-account .fg input:focus,.card-add-account .fg textarea:focus,.card-transparent .fg input:focus,.card-transparent .fg textarea:focus{background:rgba(18,35,49,.95);border-color:var(--accent);box-shadow:0 0 0 3px rgba(56,189,248,.2);}
-.card-saved-accounts{background:linear-gradient(180deg,#162838 0%,#101F2C 100%)!important;border:1px solid #2B4254!important;border-top:3px solid #38BDF8!important;box-shadow:0 12px 32px -4px rgba(6,20,27,.65),0 0 0 1px rgba(155,168,171,.08)!important;border-radius:14px;}
-.card-saved-accounts .count-pill{display:inline-flex;align-items:center;justify-content:center;background:#1C3346;color:#38BDF8;border:1px solid #38BDF8;font-size:13px;font-weight:800;padding:2px 10px;border-radius:12px;}
-.card-saved-accounts .privacy-note{font-size:12px;color:#A3B5BC;margin-top:6px;display:inline-flex;align-items:center;gap:6px;background:rgba(13,24,33,.75);border:1px solid rgba(56,189,248,.25);padding:6px 14px;border-radius:8px;}
-.card-saved-accounts .tbl-wrap{border-radius:10px;overflow-x:auto!important;overflow-y:hidden;-webkit-overflow-scrolling:touch;border:1px solid rgba(74,92,106,.45);background:#0B1620;margin-top:12px;}
-.card-saved-accounts table{min-width:650px;width:100%;}
-.card-saved-accounts table th{background:#182C3D;color:#F1F5F9;font-size:13px;font-weight:700;border-bottom:2px solid #2B4254;padding:13px 14px;}
-.card-saved-accounts table td{background:#12212E;color:#F1F5F9;border-bottom:1px solid rgba(74,92,106,.25);padding:13px 14px;}
-.card-saved-accounts table tbody tr:nth-child(even) td{background:#0E1A25;}
-.card-saved-accounts table tbody tr:hover td{background:#1B3144;}
-.card-saved-accounts .pw-badge{background:#08121A;border:1px solid #2B4254;color:#38BDF8;border-radius:6px;padding:6px 12px;font-size:13px;font-weight:600;font-family:monospace;display:inline-block;max-width:100%;word-break:break-all;white-space:normal;direction:ltr!important;unicode-bidi:plaintext!important;text-align:center;user-select:all;line-height:1.45;}
-.pw-modal-overlay{position:fixed;inset:0;background:rgba(6,20,27,.85);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;z-index:1000;padding:20px;animation:modalFadeIn .22s cubic-bezier(0.16,1,0.3,1) forwards;}
-@keyframes modalFadeIn{from{opacity:0;}to{opacity:1;}}
-.pw-modal-content{background:#162838;border:1px solid #2B4254;border-radius:14px;padding:24px;max-width:460px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.7);text-align:center;direction:rtl;animation:modalPopUp .24s cubic-bezier(0.16,1,0.3,1) forwards;}
-@keyframes modalPopUp{from{opacity:0;transform:scale(0.92) translateY(14px);}to{opacity:1;transform:scale(1) translateY(0);}}
-.light-theme .pw-modal-content{background:#fff;border-color:#cbd5e1;box-shadow:0 20px 40px rgba(0,0,0,.15);}
-.light-theme .card-saved-accounts{background:#fff!important;border:1px solid #e2e8f0!important;border-top:3px solid #0284c7!important;}
-.light-theme .card-saved-accounts .count-pill{background:#f1f5f9;color:#0284c7;border-color:#cbd5e1;}
-.light-theme .card-saved-accounts .tbl-wrap{background:#f8fafc;border-color:#e2e8f0;}
-.light-theme .card-saved-accounts table th{background:#f1f5f9;color:#334155;border-bottom-color:#cbd5e1;}
-.light-theme .card-saved-accounts table td{background:#ffffff;color:#0f172a;border-bottom-color:#f1f5f9;}
-.light-theme .card-saved-accounts table tbody tr:nth-child(even) td{background:#f8fafc;}
-.light-theme .card-saved-accounts table tbody tr:hover td{background:#f1f5f9;}
-.light-theme .card-saved-accounts .pw-badge{background:#f1f5f9;border-color:#cbd5e1;color:#0284c7;}
-.fg{margin-bottom:14px}
-.fg label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
-.fg input,.fg textarea{width:100%;padding:11px 14px;border:1px solid var(--ibr);border-radius:8px;font-size:14px;background:var(--ibg);color:var(--itxt);outline:none;transition:border-color .2s,box-shadow .2s;}
-.fg input:focus,.fg textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(56,189,248,.2);}
-.fg input::placeholder,.fg textarea::placeholder{color:var(--muted);opacity:.85}
-.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 20px;border:none;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer;text-decoration:none;user-select:none;-webkit-user-select:none;position:relative;will-change:transform,box-shadow;transition:transform .18s cubic-bezier(0.16,1,0.3,1),box-shadow .22s cubic-bezier(0.16,1,0.3,1),background .2s;}
-.btn:hover{transform:translateY(-2px);}
-.btn:active{transform:translateY(1px) scale(0.96)!important;transition-duration:0.08s!important;}
-.btn-primary{background:var(--btn);color:#fff;box-shadow:0 2px 10px rgba(16,185,129,.25);}.btn-primary:hover{background:var(--bth);box-shadow:0 6px 18px rgba(16,185,129,.4);}.btn-primary:active{box-shadow:0 2px 6px rgba(16,185,129,.3)!important;}
-.btn-info{background:var(--info);color:#fff;box-shadow:0 2px 10px rgba(2,132,199,.25);}.btn-info:hover{background:#0369a1;box-shadow:0 6px 18px rgba(2,132,199,.4);}.btn-info:active{box-shadow:0 2px 6px rgba(2,132,199,.3)!important;}
-.btn-danger{background:var(--danger);color:#fff;box-shadow:0 2px 8px rgba(239,68,68,.25);}.btn-danger:hover{background:#dc2626;box-shadow:0 6px 16px rgba(239,68,68,.4);}.btn-danger:active{box-shadow:0 2px 6px rgba(239,68,68,.3)!important;}
-.btn-ghost{background:#1C2D3B;color:var(--heading);border:1px solid var(--brd);}.btn-ghost:hover{background:#243B4E;color:#fff;border-color:var(--accent);box-shadow:0 4px 14px rgba(0,0,0,.3);}.btn-ghost:active{box-shadow:0 1px 4px rgba(0,0,0,.2)!important;}
-.light-theme .btn-ghost{background:#f1f5f9;border-color:#cbd5e1;color:#1e293b;}
-.light-theme .btn-ghost:hover{background:#e2e8f0;border-color:#94a3b8;color:#0f172a;}
-.btn-sm{padding:6px 12px;font-size:12px;border-radius:6px}
-.btn-block{width:100%;text-align:center;display:block}
-.flash-wrap{max-width:980px;margin:10px auto 0;padding:0 18px}
-.alert{padding:12px 16px;border-radius:8px;font-size:14px;margin-bottom:8px;}
-.alert-success{background:#064e3b;color:#a7f3d0}
-.alert-error{background:#450a0a;color:#fecaca}
-.tbl-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse}
-th{background:var(--ibg);color:var(--muted);font-size:12px;padding:10px 14px;text-align:center;}
-td{padding:12px 14px;text-align:center;font-size:13px;border-bottom:1px solid var(--brd);}
-.hero{text-align:center;padding:50px 18px 24px}
-.hero h1{font-size:clamp(24px,5vw,36px);color:var(--heading);font-weight:900;margin-bottom:12px}
-.hero p{font-size:15px;line-height:1.7;max-width:620px;margin:0 auto 12px;color:var(--text);}
-.badge{display:inline-block;padding:4px 14px;border-radius:20px;font-size:12px;font-weight:700;background:rgba(59,130,246,.15);color:#60a5fa;margin-bottom:12px}
-.ad-wrap{margin:18px 0;text-align:center;min-height:75px;background:var(--ibg);border-radius:8px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--brd);color:var(--muted);font-size:13px}
-.welcome-panel{position:relative;overflow:hidden;padding:26px 20px;margin-bottom:20px;background:linear-gradient(135deg,var(--card),rgba(37,99,235,.12));border:1px solid rgba(59,130,246,.32);border-radius:14px}
-.welcome-panel h2{font-size:clamp(19px,3vw,24px);color:var(--heading);margin:6px 0 10px;font-weight:800}
-.welcome-panel p{font-size:14px;line-height:1.8;color:var(--text)}
-.feat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px;margin:20px 0}
-.feat-card{background:var(--card);border:1px solid var(--brd);border-radius:12px;padding:22px 16px;text-align:center;cursor:pointer;text-decoration:none;user-select:none;-webkit-user-select:none;transition:transform .22s cubic-bezier(0.16,1,0.3,1),box-shadow .22s cubic-bezier(0.16,1,0.3,1),border-color .2s;}
-.feat-card:hover{transform:translateY(-4px);border-color:var(--accent);box-shadow:0 12px 28px rgba(6,20,27,.55);}
-.feat-card:active{transform:translateY(-1px) scale(0.98);box-shadow:0 4px 12px rgba(6,20,27,.4);}
-.feat-icon{font-size:30px;margin-bottom:8px}
-.feat-card h3{font-size:14px;color:var(--heading);margin-bottom:6px;font-weight:700}
-.feat-card p{font-size:12px;line-height:1.6;color:var(--text)}
-footer.site-footer{background:var(--card);border-top:1px solid var(--brd);margin-top:50px;padding:25px 20px;text-align:center;font-size:13px;color:var(--muted);}
-.footer-links{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
-.pwd-gen-box{background:var(--ibg);border:1px solid var(--ibr);border-radius:8px;padding:14px;margin:12px 0;}
-@media (max-width:600px){
-  .hide-sm{display:none!important}
-  .nav-links{gap:4px}
-  .nav-links a,.nav-links button{padding:6px 8px;font-size:12px}
-}
-</style>
-"""
 
-PASSWORD_GENERATOR_JS = """
-<script>
-function generatePassword(targetInputId) {
-    var chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()_+';
-    var length = 16;
-    var array = new Uint32Array(length);
-    window.crypto.getRandomValues(array);
-    var res = '';
-    for (var i = 0; i < length; i++) {
-        res += chars[array[i] % chars.length];
-    }
-    var input = document.getElementById(targetInputId);
-    if (input) {
-        input.value = res;
-    }
-    var display = document.getElementById('gen-display');
-    if (display) {
-        display.textContent = res;
-    }
-}
-function toggleTheme() {
-    var isLight = document.body.classList.toggle('light-theme');
-    var btn = document.getElementById('themeBtn');
-    if (btn) btn.textContent = isLight ? '🌙' : '☀️';
-    try { localStorage.setItem('theme', isLight ? 'light' : 'dark'); } catch(e){}
-}
-document.addEventListener('DOMContentLoaded', function() {
-    try {
-        if (localStorage.getItem('theme') === 'light') {
-            document.body.classList.add('light-theme');
-            var btn = document.getElementById('themeBtn');
-            if (btn) btn.textContent = '🌙';
-        }
-    } catch(e){}
-});
-</script>
-"""
+# ==============================================================================
+# 6. PUBLIC & SEO ROUTES
+# ==============================================================================
 
-def page(content: str, title: str = SITE_NAME, logged_in: bool = False, username: str = ''):
-    msgs = get_flashed_messages(with_categories=True)
-    flash_html = ''.join(f'<div class="alert alert-{c}">{m}</div>' for c, m in msgs)
-    if flash_html:
-        flash_html = f'<div class="flash-wrap">{flash_html}</div>'
+@app.route('/api/<path:subpath>', methods=['OPTIONS'])
+def api_preflight(subpath: str) -> tuple[str, int]:
+    return ('', 204)
 
-    if logged_in:
-        nav_right = f"""
-            <a href="/category/تطبيق" class="hide-sm">📱 التطبيقات</a>
-            <a href="/category/بريد" class="hide-sm">📧 البريد</a>
-            <a href="/category/موقع" class="hide-sm">🌐 المواقع</a>
-            <a href="/settings" class="hide-sm">⚙️ الإعدادات</a>
-            <button type="button" onclick="toggleTheme()" id="themeBtn" title="تبديل المظهر" style="cursor:pointer;background:none;border:none;font-size:16px;padding:4px 6px;">☀️</button>
-            <a href="/logout" class="btn btn-sm btn-danger">خروج</a>
-        """
-    else:
-        nav_right = """
-            <a href="/about" class="hide-sm">عن الموقع</a>
-            <a href="/contact" class="hide-sm">تواصل معنا</a>
-            <button type="button" onclick="toggleTheme()" id="themeBtn" title="تبديل المظهر" style="cursor:pointer;background:none;border:none;font-size:16px;padding:4px 6px;">☀️</button>
-            <a href="/auth" class="nav-cta btn btn-sm">دخول / تسجيل</a>
-        """
 
-    return f"""<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="google-site-verification" content="HFVSW9fsSoH92S5tRD8jNQiAT8rq2xluAyz7YHlY-SY" />
-<title>{title} | {SITE_NAME}</title>
-{BASE_CSS}
-{PASSWORD_GENERATOR_JS}
-</head>
-<body>
-<nav class="site-nav">
-    <a href="/" class="nav-logo">🔐 {SITE_NAME}</a>
-    <div class="nav-links">{nav_right}</div>
-</nav>
-{flash_html}
-{content}
-<footer class="site-footer">
-    <div class="footer-links">
-        <a href="/">الرئيسية</a> ·
-        <a href="/about">عن الموقع</a> ·
-        <a href="/contact">تواصل معنا</a>
-    </div>
-    <p>© {datetime.now().year} {SITE_NAME} · جميع الحقوق محفوظة</p>
-    <p style="font-size:12px;margin-top:4px;">البريد الرسمي: {CONTACT_EMAIL}</p>
-</footer>
-</body>
-</html>"""
+@app.route('/api/health', methods=['GET'])
+def api_health() -> Response:
+    return jsonify({
+        'status': 'ok',
+        'service': SITE_NAME,
+        'env': APP_ENV,
+        'timestamp': int(time.time()),
+    })
 
-@app.route('/')
-def index():
-    if 'user_id' in session:
-        conn = get_db()
-        user = conn.execute('SELECT username FROM users WHERE id=?', (session['user_id'],)).fetchone()
-        conn.close()
-        uname = user[0] if user else 'مستخدم'
-        content = f"""
-        <main class="wrap">
-            <h1 style="font-size:24px;color:var(--heading);margin-bottom:8px;">مرحباً، {uname} 👋</h1>
-            <p style="color:var(--muted);margin-bottom:20px;">اختر قسماً لإدارة كلمات مرورك المشفرة:</p>
-            <div class="feat-grid">
-                <a href="/category/تطبيق" class="feat-card">
-                    <div class="feat-icon">📱</div>
-                    <h3>التطبيقات والمنصات</h3>
-                </a>
-                <a href="/category/بريد" class="feat-card">
-                    <div class="feat-icon">📧</div>
-                    <h3>البريد الإلكتروني</h3>
-                </a>
-                <a href="/category/موقع" class="feat-card">
-                    <div class="feat-icon">🌐</div>
-                    <h3>المواقع الإلكترونية</h3>
-                </a>
-            </div>
-        </main>"""
-        return page(content, title='لوحة التحكم', logged_in=True, username=uname)
 
-    content = """
-    <main>
-        <section class="hero">
-            <span class="badge">إدارة حساباتك في مكان واحد</span>
-            <h1>كلمات مرورك، تحت سيطرتك الكاملة</h1>
-            <p>نظّم بيانات حساباتك في مكان واحد، مع تشفير كلمات المرور وإمكانية استعادتها وتوليد كلمات مرور قوية.</p>
-        </section>
+@app.route('/robots.txt', methods=['GET'])
+def robots_txt() -> Response:
+    body = f'User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: {SITE_URL}/sitemap.xml\n'
+    return Response(body, status=200, mimetype='text/plain; charset=utf-8')
 
-        <div class="wrap" style="padding-top:0;">
-            <!-- Welcome Card -->
-            <section class="card welcome-panel">
-                <span class="badge">مرحباً بك</span>
-                <h2>👋 أهلاً بك في مدير الحسابات الشامل</h2>
-                <p>منصة سريعة وآمنة لتنظيم بيانات حساباتك في مكان واحد مع تشفير عالي الكفاءة.</p>
-            </section>
 
-            <!-- Feature Grid Cards -->
-            <div class="feat-grid" style="margin-bottom:24px;">
-                <div class="feat-card">
-                    <div class="feat-icon">🔒</div>
-                    <h3>تشفير متقدم</h3>
-                    <p>كلمات مرورك مشفرة تشفيراً متماثلاً قوياً.</p>
-                </div>
-                <div class="feat-card">
-                    <div class="feat-icon">⚡</div>
-                    <h3>مولد كلمات مرور</h3>
-                    <p>توليد كلمات مرور قوية بضغطة زر واحدة.</p>
-                </div>
-                <div class="feat-card">
-                    <div class="feat-icon">📱</div>
-                    <h3>متوافق الجوال</h3>
-                    <p>يعمل على كافة الأجهزة والشاشات بسلاسة وأمان تام.</p>
-                </div>
-            </div>
+@app.route('/sitemap.xml', methods=['GET'])
+def sitemap_xml() -> Response:
+    urls = [
+        f'{SITE_URL}/',
+        f'{SITE_URL}/blog',
+        f'{SITE_URL}/about',
+        f'{SITE_URL}/privacy',
+        f'{SITE_URL}/terms',
+        f'{SITE_URL}/contact',
+        f'{SITE_URL}/extension',
+    ] + [f'{SITE_URL}/article/{slug}' for slug in DEFAULT_ARTICLE_SLUGS]
+    entries = '\n'.join(
+        f'  <url>\n    <loc>{url}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>'
+        for url in urls
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f'{entries}\n'
+        '</urlset>\n'
+    )
+    return Response(xml, status=200, mimetype='application/xml; charset=utf-8')
 
-            <div style="display:flex;flex-direction:column;gap:32px;margin-bottom:40px;">
-            
-            <!-- 1. LIVE GENERATOR & TESTER -->
-            <section id="live-generator" class="card" style="border:1px solid var(--accent);padding:24px;">
-                <span class="badge" style="background:rgba(59,130,246,0.15);color:var(--accent);">⚡ أداة مباشرة</span>
-                <h2 style="font-size:20px;font-weight:800;color:var(--heading);margin-top:8px;">مولّد وفاحص كلمات المرور التفاعلي</h2>
-                <p style="font-size:13px;color:var(--muted);margin-bottom:16px;">جرّب توليد كلمة مرور معقدة أو افحص قوة أي كلمة مرور فوراً</p>
 
-                <div style="display:flex;align-items:center;gap:8px;background:var(--ibg);border:1px solid var(--ibr);border-radius:10px;padding:12px 16px;margin-bottom:14px;flex-wrap:wrap;">
-                    <span id="home-gen-pass" style="flex:1;font-family:monospace;font-size:16px;font-weight:800;color:var(--heading);letter-spacing:1px;direction:ltr;text-align:left;">P@ssw0rd_99xK#m2026</span>
-                    <button type="button" class="btn btn-ghost btn-sm" onclick="genLivePassword()">🔄 جديد</button>
-                    <button id="home-copy-btn" type="button" class="btn btn-primary btn-sm" onclick="copyLivePassword()">📋 نسخ</button>
-                </div>
+# ==============================================================================
+# 7. AUTHENTICATION & ACCOUNT REST API
+# ==============================================================================
 
-                <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px;">
-                    <span>مستوى القوة والأمان:</span>
-                    <span id="home-pass-strength" style="font-weight:800;color:#22c55e;">منيعة وممتازة (100%)</span>
-                </div>
-                <div style="height:6px;width:100%;background:var(--ibg);border-radius:4px;overflow:hidden;margin-bottom:16px;">
-                    <div id="home-strength-bar" style="height:100%;width:100%;background:#22c55e;transition:all 0.3s ease;"></div>
-                </div>
+@app.route('/api/auth/me', methods=['GET'])
+def api_auth_me() -> Response:
+    user, _ = get_current_user()
+    if not user:
+        return jsonify({'authenticated': False, 'user': None}), 200
+    return jsonify({'authenticated': True, 'user': user}), 200
 
-                <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--heading);margin-bottom:6px;">
-                    <label for="home-len-range">طول كلمة المرور:</label>
-                    <span id="home-len-label" style="font-weight:800;color:var(--accent);">16 حرفاً</span>
-                </div>
-                <input id="home-len-range" type="range" min="8" max="32" value="16" oninput="updateLiveLen(this.value)" style="width:100%;accent-color:var(--btn);cursor:pointer;margin-bottom:14px;">
 
-                <div style="font-size:12px;color:var(--muted);">
-                    💡 نصيحة: ينصح خبراء الأمن باستخدام 16 حرفاً على الأقل مع مزيج من الرموز والأرقام.
-                </div>
-            </section>
+@app.route('/api/auth/register', methods=['POST'])
+def api_auth_register() -> tuple[Response, int]:
+    if not _is_csrf_safe():
+        return jsonify({'success': False, 'error': 'تم رفض الطلب لأسباب أمنية.'}), 403
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username') or '').strip()
+    password = str(data.get('password') or '')
+    email = str(data.get('email') or '').strip()
 
-            <!-- 2. HOW IT WORKS (3 STEPS) -->
-            <section>
-                <div style="text-align:center;margin-bottom:20px;">
-                    <span class="badge">سهل وبسيط</span>
-                    <h2 style="font-size:24px;font-weight:800;color:var(--heading);margin-top:8px;">🚀 كيف يعمل مدير الحسابات الشامل؟</h2>
-                    <p style="font-size:14px;color:var(--muted);max-width:600px;margin:6px auto 0;">ثلاث خطوات سهلة لحماية وتنظيم كلمات مرورك والوصول إليها بأمان في أي لحظة</p>
-                </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:16px;">
-                    <div class="card" style="padding:22px;">
-                        <div style="font-size:32px;margin-bottom:12px;">1️⃣</div>
-                        <h3 style="font-size:17px;font-weight:700;color:var(--heading);margin-bottom:8px;">أنشئ حسابك الآمن</h3>
-                        <p style="font-size:13px;color:var(--text);line-height:1.6;">سجّل حسابك برقم سري رئيسي في ثوانٍ معدودة دون طلب أي معلومات معقدة أو مشاركة بياناتك.</p>
-                    </div>
-                    <div class="card" style="padding:22px;">
-                        <div style="font-size:32px;margin-bottom:12px;">2️⃣</div>
-                        <h3 style="font-size:17px;font-weight:700;color:var(--heading);margin-bottom:8px;">نظّم وشفّر بياناتك</h3>
-                        <p style="font-size:13px;color:var(--text);line-height:1.6;">أضف حساباتك مصنفة إلى تطبيقات أو بريد أو مواقع، مع تشفير كلمات المرور فورياً بأعلى حماية.</p>
-                    </div>
-                    <div class="card" style="padding:22px;">
-                        <div style="font-size:32px;margin-bottom:12px;">3️⃣</div>
-                        <h3 style="font-size:17px;font-weight:700;color:var(--heading);margin-bottom:8px;">استرجع وولّد في أي وقت</h3>
-                        <p style="font-size:13px;color:var(--text);line-height:1.6;">انسخ كلمات مرورك واسترجعها فوراً، أو ولّد كلمات سر منيعة جديدة عبر مولّد كلمات المرور المدمج.</p>
-                    </div>
-                </div>
-            </section>
+    if not USERNAME_PATTERN.match(username):
+        return jsonify({
+            'success': False,
+            'error': 'اسم المستخدم يجب أن يكون بين 3 و32 حرفاً (أحرف إنجليزية، أرقام، _ . - بدون مسافات).',
+        }), 400
+    if len(password) < 8:
+        return jsonify({'success': False, 'error': 'كلمة المرور الرئيسية يجب أن تكون 8 أحرف على الأقل.'}), 400
+    if email and not EMAIL_PATTERN.match(email):
+        return jsonify({'success': False, 'error': 'صيغة البريد الإلكتروني غير صحيحة.'}), 400
 
-            <!-- 3. FEATURED SECURITY ARTICLES -->
-            <section>
-                <div style="text-align:center;margin-bottom:20px;">
-                    <span class="badge">أمان رقمي</span>
-                    <h2 style="font-size:22px;font-weight:800;color:var(--heading);margin-top:8px;">🛡️ نصائح وتوعية الأمن الرقمي</h2>
-                    <p style="font-size:13px;color:var(--muted);margin-top:4px;">إرشادات عملية لحماية حساباتك وهويتك على الإنترنت من محاولات الاختراق</p>
-                </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:16px;">
-                    <div class="card" style="padding:20px;">
-                        <div class="badge" style="margin-bottom:8px;">نصائح كلمات المرور</div>
-                        <h3 style="font-size:16px;color:var(--heading);margin-bottom:8px;">كيف تختار كلمة مرور قوية وغير قابلة للتخمين؟</h3>
-                        <p style="font-size:13px;color:var(--text);line-height:1.6;">اختر كلمات تتجاوز 16 حرفاً تحتوي على حروف كبيرة وصغيرة وأرقام ورموز، وتجنب استخدام نفس الكلمة لأكثر من حساب.</p>
-                    </div>
-                    <div class="card" style="padding:20px;">
-                        <div class="badge" style="margin-bottom:8px;">دليل تقني</div>
-                        <h3 style="font-size:16px;color:var(--heading);margin-bottom:8px;">المصادقة الثنائية (2FA): خط دفاعك الحاسم</h3>
-                        <p style="font-size:13px;color:var(--text);line-height:1.6;">تفعيل التحقق بخطوتين عبر تطبيقات المصادقة يمنع المخترقين من الوصول لحسابك حتى لو تمكنوا بطريقة ما من معرفة كلمة المرور.</p>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 4. FAQ ACCORDION -->
-            <section class="card" style="padding:24px;">
-                <div style="text-align:center;margin-bottom:20px;">
-                    <span class="badge">إجابات واضحة</span>
-                    <h2 style="font-size:22px;font-weight:800;color:var(--heading);margin-top:8px;">❓ الأسئلة الشائعة</h2>
-                    <p style="font-size:13px;color:var(--muted);margin-top:4px;">إجابات على أهم الاستفسارات حول الأمان والتشفير</p>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:10px;">
-                    <details style="background:var(--ibg);border:1px solid var(--ibr);border-radius:8px;padding:12px 16px;cursor:pointer;" open>
-                        <summary style="font-weight:700;color:var(--heading);font-size:14px;outline:none;">هل بياناتي وكلمات مروري مشفرة وآمنة تماماً؟</summary>
-                        <p style="margin-top:10px;font-size:13px;color:var(--text);line-height:1.6;">نعم بالتأكيد! يتم تشفير كلمات المرور باستخدام خوارزميات التشفير المتماثل المتقدمة (AES / Fernet) محلياً وعلى مستوى الخادم قبل حفظها، ولا يتم تخزين أي كلمة مرور بصيغة نصية مكشوفة.</p>
-                    </details>
-                    <details style="background:var(--ibg);border:1px solid var(--ibr);border-radius:8px;padding:12px 16px;cursor:pointer;">
-                        <summary style="font-weight:700;color:var(--heading);font-size:14px;outline:none;">هل يعمل التطبيق بسلاسة على كافة الهواتف والأجهزة؟</summary>
-                        <p style="margin-top:10px;font-size:13px;color:var(--text);line-height:1.6;">نعم بنسبة 100%. تم تصميم الواجهة بتقنية متجاوبة بالكامل لتعمل بسلاسة وسرعة فائقة على كافة أجهزة أندرويد، آيفون، الأجهزة اللوحية، وشاشات الحواسيب المكتبية.</p>
-                    </details>
-                    <details style="background:var(--ibg);border:1px solid var(--ibr);border-radius:8px;padding:12px 16px;cursor:pointer;">
-                        <summary style="font-weight:700;color:var(--heading);font-size:14px;outline:none;">هل الخدمة مجانية بالكامل؟</summary>
-                        <p style="margin-top:10px;font-size:13px;color:var(--text);line-height:1.6;">نعم، المنصة مجانية ومصممة لمساعدة المستخدمين على إدارة وتنظيم كلمات مرورهم وحماية أنفسهم من مخاطر الاختراق.</p>
-                    </details>
-                    <details style="background:var(--ibg);border:1px solid var(--ibr);border-radius:8px;padding:12px 16px;cursor:pointer;">
-                        <summary style="font-weight:700;color:var(--heading);font-size:14px;outline:none;">كيف يمكنني التواصل معكم للدعم الفني أو الاقتراحات؟</summary>
-                        <p style="margin-top:10px;font-size:13px;color:var(--text);line-height:1.6;">يمكنك مراسلتنا في أي وقت عبر صفحة "تواصل معنا" أو مباشرة عبر البريد الإلكتروني الرسمي: <strong style="color:var(--accent);">mradhrysy7@gmail.com</strong>.</p>
-                    </details>
-                </div>
-            </section>
-
-            <!-- 5. CALL TO ACTION (CTA) -->
-            <section style="background:linear-gradient(135deg, rgba(37,99,235,0.18) 0%, rgba(22,163,74,0.18) 100%);border:1px solid var(--accent);border-radius:16px;padding:32px 24px;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,0.25);">
-                <div style="font-size:38px;margin-bottom:12px;">🔐✨</div>
-                <h2 style="font-size:24px;font-weight:900;color:var(--heading);margin-bottom:8px;">جاهز لحماية وتنظيم كلمات مرورك الآن؟</h2>
-                <p style="font-size:14px;color:var(--text);max-width:540px;margin:0 auto 24px;line-height:1.6;">ابدأ مجاناً اليوم، وتخلص نهائياً من عناء نسيان كلمات المرور أو مخاطر الاعتماد على كلمات مرور ضعيفة.</p>
-                <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-                    <a href="/auth" class="btn btn-primary" style="font-size:14px;padding:10px 22px;">🚀 إنشاء حساب جديد الآن</a>
-                    <a href="/auth" class="btn btn-ghost" style="font-size:14px;padding:10px 20px;border-color:var(--ibr);color:var(--heading);">🔑 تسجيل الدخول</a>
-                </div>
-            </section>
-
-            </div>
-        </div>
-    </main>
-
-    <script>
-    function updateLiveLen(val) {
-        document.getElementById('home-len-label').textContent = val + ' حرفاً';
-        genLivePassword();
-    }
-    function genLivePassword() {
-        var len = parseInt(document.getElementById('home-len-range').value, 10) || 16;
-        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;:,.<>?';
-        var arr = new Uint32Array(len);
-        window.crypto.getRandomValues(arr);
-        var pwd = '';
-        for (var i = 0; i < len; i++) {
-            pwd += chars[arr[i] % chars.length];
-        }
-        document.getElementById('home-gen-pass').textContent = pwd;
-    }
-    function copyLivePassword() {
-        var pwd = document.getElementById('home-gen-pass').textContent;
-        var btn = document.getElementById('home-copy-btn');
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(pwd).then(function() {
-                if (btn) {
-                    var prev = btn.textContent;
-                    btn.textContent = 'تم النسخ ✓';
-                    setTimeout(function(){ btn.textContent = prev; }, 2000);
-                }
-            }).catch(function() {
-                if (btn) btn.textContent = 'تم النسخ ✓';
-            });
-        }
-    }
-    </script>"""
-    return page(content, title='الرئيسية')
-
-@app.route('/category/<cat_type>')
-def category_view(cat_type):
-    if 'user_id' not in session:
-        return redirect('/auth')
+    password_hash = generate_password_hash(password)
     conn = get_db()
-    rows = conn.execute('SELECT id,app_name,email,app_username,password FROM app_accounts WHERE user_id=? AND account_type=?',
-                        (session['user_id'], cat_type)).fetchall()
-    conn.close()
-
-    tr_html = ''
-    for i, r in enumerate(rows, 1):
-        tr_html += f"""<tr>
-            <td>{i}</td>
-            <td><strong>{r[1] or '-'}</strong></td>
-            <td>{r[2] or '-'}</td>
-            <td>{r[3] or '-'}</td>
-            <td style="min-width:210px;max-width:320px;">
-                <div style="display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;">
-                    <span id="pw-{r[0]}" class="pw-badge" dir="ltr" style="font-family:monospace;letter-spacing:1px;font-weight:600;word-break:break-all;white-space:normal;user-select:all;text-align:center;">••••••••</span>
-                    <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:center;">
-                        <button id="pw-btn-{r[0]}" class="btn btn-ghost btn-sm" onclick="tpwd({r[0]},this)">إظهار</button>
-                        <button class="btn btn-ghost btn-sm" onclick="cpwd({r[0]},this)">نسخ</button>
-                        <button class="btn btn-ghost btn-sm" onclick="openPwModal({r[0]},'{r[1] or r[2] or 'الحساب'}')" title="عرض كلمة المرور كاملة ومكبرة">🔍 عرض كامل</button>
-                    </div>
-                </div>
-            </td>
-            <td>
-                <a href="/edit/{r[0]}" class="btn btn-info btn-sm">تعديل</a>
-                <form action="/delete/{r[0]}" method="POST" style="display:inline;" onsubmit="return confirm('تأكيد الحذف؟');">
-                    <button type="submit" class="btn btn-danger btn-sm">حذف</button>
-                </form>
-            </td>
-        </tr>"""
-
-    if not tr_html:
-        tr_html = '<tr><td colspan="6" style="padding:24px;color:var(--muted);">لا توجد حسابات مسجلة بعد.</td></tr>'
-
-    toggle_all_btn = ""
-    if rows:
-        toggle_all_btn = f"""
-        <button id="toggleAllBtn" type="button" class="btn btn-primary btn-sm" onclick="toggleAllPrivacy('{cat_type}')" style="display:inline-flex;align-items:center;gap:6px;font-weight:700;padding:6px 14px;">
-            <span id="toggleAllIcon">👁️</span>
-            <span id="toggleAllText">إظهار الكل</span>
-        </button>
-        """
-
-    content = f"""
-    <main class="wrap">
-        <div class="card card-add-account" style="margin-bottom:20px;">
-            <h1 class="card-title">➕ إضافة حساب في قسم {cat_type}</h1>
-            <form action="/add_item" method="POST">
-                <input type="hidden" name="account_type" value="{cat_type}">
-                <div class="fgrid">
-                    <div class="fg"><label>اسم الخدمة</label><input type="text" name="app_name" placeholder="مثال: تيليجرام" required></div>
-                    <div class="fg"><label>البريد الإلكتروني</label><input type="email" name="email" placeholder="user@example.com"></div>
-                    <div class="fg"><label>اسم المستخدم</label><input type="text" name="app_username" placeholder="اسم المستخدم"></div>
-                    <div class="fg">
-                        <label>كلمة المرور</label>
-                        <input id="pwd-input" type="text" name="password" placeholder="أدخل أو ولّد كلمة المرور" required autocomplete="off">
-                    </div>
-                </div>
-                <!-- Password Generator Utility -->
-                <div class="pwd-gen-box">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
-                        <span style="font-size:13px;font-weight:700;color:var(--heading);">⚡ مولّد كلمات مرور عشوائية قوية</span>
-                        <button type="button" class="btn btn-info btn-sm" onclick="generatePassword('pwd-input')">توليد واستخدام كلمة مرور آمنة 🎲</button>
-                    </div>
-                </div>
-                <button type="submit" class="btn btn-primary btn-block">حفظ الحساب</button>
-            </form>
-        </div>
-        <div class="card card-saved-accounts">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
-                <div>
-                    <h2 class="card-title" style="margin:0;display:flex;align-items:center;gap:8px;">
-                        <span>📋 الحسابات المحفوظة</span>
-                        <span class="count-pill">{len(rows)}</span>
-                    </h2>
-                    <div class="privacy-note">
-                        🛡️ وضع الخصوصية: يتم إخفاء الحسابات تلقائياً عند التبديل بين الأقسام لحمايتك في الأماكن العامة
-                    </div>
-                </div>
-                {toggle_all_btn}
-            </div>
-            <div class="tbl-wrap">
-                <table>
-                    <thead><tr><th>#</th><th>الاسم</th><th>البريد</th><th>اسم المستخدم</th><th>كلمة المرور</th><th>الإجراءات</th></tr></thead>
-                    <tbody>{tr_html}</tbody>
-                </table>
-            </div>
-        </div>
-        <div id="pwModal" class="pw-modal-overlay" style="display:none;" onclick="closePwModal()">
-            <div class="pw-modal-content" onclick="event.stopPropagation()">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;border-bottom:1px solid var(--brd);padding-bottom:10px;">
-                    <h3 id="pwModalTitle" style="margin:0;font-size:16px;font-weight:700;color:var(--heading);">🔐 كلمة المرور كاملة</h3>
-                    <button type="button" onclick="closePwModal()" style="background:none;border:none;font-size:20px;color:var(--muted);cursor:pointer;padding:0 4px;">✕</button>
-                </div>
-                <div style="margin:20px 0;">
-                    <div id="pwModalText" dir="ltr" style="background:var(--ibg);border:2px solid var(--info);border-radius:10px;padding:16px;font-family:monospace;font-size:17px;font-weight:700;color:var(--heading);word-break:break-all;white-space:normal;user-select:all;line-height:1.6;text-align:center;box-shadow:inset 0 2px 6px rgba(0,0,0,0.3);"></div>
-                    <div id="pwModalCount" style="fontSize:12px;color:var(--muted);margin-top:10px;"></div>
-                </div>
-                <div style="display:flex;gap:10px;justify-content:center;">
-                    <button id="modalCopyBtn" type="button" class="btn btn-primary" onclick="copyModalPw(this)">📋 نسخ كلمة المرور بالكامل</button>
-                    <button type="button" class="btn btn-ghost" onclick="closePwModal()">إغلاق</button>
-                </div>
-            </div>
-        </div>
-    </main>
-    <script>
-    var allRevealed = false;
-    var cachedPasswords = {{}};
-
-    function toggleAllPrivacy(catType) {{
-        var btnText = document.getElementById('toggleAllText');
-        var btnIcon = document.getElementById('toggleAllIcon');
-        var btn = document.getElementById('toggleAllBtn');
-
-        if (!allRevealed) {{
-            if (btnText) btnText.textContent = 'جاري الإظهار...';
-            fetch('/get_all_passwords/' + encodeURIComponent(catType))
-                .then(function(r) {{ return r.json(); }})
-                .then(function(data) {{
-                    cachedPasswords = data;
-                    for (var id in data) {{
-                        var sp = document.getElementById('pw-' + id);
-                        var b = document.getElementById('pw-btn-' + id);
-                        if (sp) sp.textContent = data[id];
-                        if (b) b.textContent = 'إخفاء';
-                    }}
-                    allRevealed = true;
-                    if (btnText) btnText.textContent = 'إخفاء الكل';
-                    if (btnIcon) btnIcon.textContent = '🔒';
-                    if (btn) btn.className = 'btn btn-ghost btn-sm';
-                }})
-                .catch(function() {{
-                    if (btnText) btnText.textContent = 'إظهار الكل';
-                    if (btnIcon) btnIcon.textContent = '👁️';
-                }});
-        }} else {{
-            var spans = document.querySelectorAll('[id^="pw-"]');
-            spans.forEach(function(sp) {{
-                sp.textContent = '••••••••';
-            }});
-            var btns = document.querySelectorAll('[id^="pw-btn-"]');
-            btns.forEach(function(b) {{
-                b.textContent = 'إخفاء' === b.textContent ? 'إظهار' : b.textContent;
-            }});
-            allRevealed = false;
-            if (btnText) btnText.textContent = 'إظهار الكل';
-            if (btnIcon) btnIcon.textContent = '👁️';
-            if (btn) btn.className = 'btn btn-primary btn-sm';
-        }}
-    }}
-
-    function tpwd(id, btn) {{
-        var sp = document.getElementById('pw-' + id);
-        if (sp.textContent.includes('•')) {{
-            if (cachedPasswords[id]) {{
-                sp.textContent = cachedPasswords[id];
-                btn.textContent = 'إخفاء';
-            }} else {{
-                fetch('/get_password/' + id)
-                    .then(function(r) {{ return r.json(); }})
-                    .then(function(d) {{
-                        cachedPasswords[id] = d.password;
-                        sp.textContent = d.password;
-                        btn.textContent = 'إخفاء';
-                    }});
-            }}
-        }} else {{
-            sp.textContent = '••••••••';
-            btn.textContent = 'إظهار';
-        }}
-    }}
-
-    function cpwd(id, btn) {{
-        function copyText(txt) {{
-            if (navigator.clipboard && navigator.clipboard.writeText) {{
-                navigator.clipboard.writeText(txt).then(function() {{
-                    var old = btn.textContent;
-                    btn.textContent = 'تم ✓';
-                    setTimeout(function(){{ btn.textContent = old; }}, 1500);
-                }});
-            }}
-        }}
-
-        if (cachedPasswords[id]) {{
-            copyText(cachedPasswords[id]);
-        }} else {{
-            fetch('/get_password/' + id)
-                .then(function(r) {{ return r.json(); }})
-                .then(function(d) {{
-                    cachedPasswords[id] = d.password;
-                    copyText(d.password);
-                }});
-        }}
-    }}
-
-    function openPwModal(id, title) {{
-        function show(pw) {{
-            var m = document.getElementById('pwModal');
-            document.getElementById('pwModalTitle').textContent = '🔐 كلمة المرور كاملة (' + title + ')';
-            document.getElementById('pwModalText').textContent = pw;
-            document.getElementById('pwModalCount').textContent = 'عدد الأحرف: ' + pw.length + ' حرف | نص كامل بدون أي اقتطاع';
-            m.style.display = 'flex';
-        }}
-        if (cachedPasswords[id]) {{
-            show(cachedPasswords[id]);
-        }} else {{
-            fetch('/get_password/' + id)
-                .then(function(r) {{ return r.json(); }})
-                .then(function(d) {{
-                    cachedPasswords[id] = d.password;
-                    var sp = document.getElementById('pw-' + id);
-                    if (sp && !sp.textContent.includes('•')) sp.textContent = d.password;
-                    show(d.password);
-                }});
-        }}
-    }}
-
-    function closePwModal() {{
-        var m = document.getElementById('pwModal');
-        if (m) m.style.display = 'none';
-    }}
-
-    function copyModalPw(btn) {{
-        var txt = document.getElementById('pwModalText').textContent;
-        if (navigator.clipboard && navigator.clipboard.writeText) {{
-            navigator.clipboard.writeText(txt).then(function() {{
-                var old = btn.textContent;
-                btn.textContent = 'تم نسخ كلمة المرور كاملة! ✓';
-                setTimeout(function(){{ btn.textContent = old; }}, 2500);
-            }});
-        }}
-    }}
-    </script>"""
-    return page(content, title=cat_type, logged_in=True)
-
-@app.route('/add_item', methods=['POST'])
-def add_item():
-    if not session.get('user_id'):
-        return redirect('/auth')
-    acc_type = request.form.get('account_type', '')
-    raw_pwd = request.form.get('password', '')
-    conn = get_db()
-    conn.execute('INSERT INTO app_accounts (user_id,account_type,app_name,app_username,email,password) VALUES (?,?,?,?,?,?)',
-                 (session['user_id'], acc_type, request.form.get('app_name'), request.form.get('app_username'),
-                  request.form.get('email'), encrypt_password(raw_pwd)))
-    conn.commit()
-    conn.close()
-    flash('تم حفظ الحساب بنجاح. ✅', 'success')
-    return redirect(f'/category/{acc_type}')
-
-@app.route('/get_password/<int:item_id>')
-def get_password(item_id):
-    if 'user_id' not in session:
-        return jsonify({'password': 'Unauthorized'}), 403
-    conn = get_db()
-    row = conn.execute('SELECT password FROM app_accounts WHERE id=? AND user_id=?', (item_id, session['user_id'])).fetchone()
-    conn.close()
-    if row:
-        return jsonify({'password': decrypt_password(row[0])})
-    return jsonify({'password': 'Not Found'}), 404
-
-@app.route('/get_all_passwords/<cat_type>')
-def get_all_passwords(cat_type):
-    if 'user_id' not in session:
-        return jsonify({'error': 'Unauthorized'}), 403
-    conn = get_db()
-    rows = conn.execute('SELECT id, password FROM app_accounts WHERE user_id=? AND account_type=?',
-                        (session['user_id'], cat_type)).fetchall()
-    conn.close()
-    return jsonify({str(r[0]): decrypt_password(r[1]) for r in rows})
-
-@app.route('/edit/<int:item_id>', methods=['GET', 'POST'])
-def edit_item(item_id):
-    if 'user_id' not in session:
-        return redirect('/auth')
-    conn = get_db()
-    if request.method == 'POST':
-        raw_pwd = request.form.get('password', '')
-        conn.execute('UPDATE app_accounts SET app_name=?,app_username=?,email=?,password=? WHERE id=? AND user_id=?',
-                     (request.form.get('app_name'), request.form.get('app_username'), request.form.get('email'),
-                      encrypt_password(raw_pwd), item_id, session['user_id']))
+    try:
+        # Always assign least-privilege 'user' role regardless of client input
+        conn.execute(
+            "INSERT INTO users (username, password_hash, email, role, created_at) VALUES (?, ?, ?, 'user', ?)",
+            (username, password_hash, email, _utc_now_iso()),
+        )
         conn.commit()
-        row = conn.execute('SELECT account_type FROM app_accounts WHERE id=?', (item_id,)).fetchone()
+    except sqlite3.IntegrityError:
+        return jsonify({'success': False, 'error': 'اسم المستخدم مستخدم بالفعل.'}), 409
+    finally:
         conn.close()
-        flash('تم تحديث البيانات بنجاح. ✅', 'success')
-        return redirect(f'/category/{row[0]}')
 
-    acc = conn.execute('SELECT * FROM app_accounts WHERE id=? AND user_id=?', (item_id, session['user_id'])).fetchone()
-    conn.close()
-    if not acc:
-        return redirect('/')
+    return jsonify({'success': True, 'message': 'تم إنشاء الحساب بنجاح! يمكنك تسجيل الدخول الآن.'}), 201
 
-    content = f"""
-    <main class="wrap" style="display:flex;justify-content:center;">
-        <div class="card" style="width:min(460px,100%);">
-            <h1 class="card-title">✏️ تعديل الحساب</h1>
-            <form method="POST">
-                <div class="fg"><label>اسم الخدمة</label><input type="text" name="app_name" value="{acc[2] or ''}" required></div>
-                <div class="fg"><label>البريد الإلكتروني</label><input type="email" name="email" value="{acc[5] or ''}"></div>
-                <div class="fg"><label>اسم المستخدم</label><input type="text" name="app_username" value="{acc[4] or ''}"></div>
-                <div class="fg">
-                    <label>كلمة المرور الجديدة</label>
-                    <input id="edit-pwd-input" type="text" name="password" required autocomplete="off">
-                </div>
-                <div class="pwd-gen-box">
-                    <button type="button" class="btn btn-info btn-sm btn-block" onclick="generatePassword('edit-pwd-input')">توليد كلمة مرور قوية وعشوائية 🎲</button>
-                </div>
-                <button type="submit" class="btn btn-primary btn-block">حفظ التعديلات</button>
-            </form>
-        </div>
-    </main>"""
-    return page(content, title='تعديل الحساب', logged_in=True)
 
-@app.route('/delete/<int:item_id>', methods=['POST'])
-def delete_item(item_id):
-    if 'user_id' not in session:
-        return redirect('/auth')
+@app.route('/api/auth/login', methods=['POST'])
+def api_auth_login() -> tuple[Response, int]:
+    if not _is_csrf_safe():
+        return jsonify({'success': False, 'error': 'تم رفض الطلب لأسباب أمنية.'}), 403
+    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+    if not _check_rate_limit(f'login:{client_ip}'):
+        return jsonify({'success': False, 'error': 'محاولات دخول كثيرة. يرجى الانتظار بضع دقائق.'}), 429
+
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username') or '').strip()
+    password = str(data.get('password') or '')
+
+    if not username or not password:
+        return jsonify({'success': False, 'error': 'يرجى إدخال اسم المستخدم وكلمة المرور.'}), 400
+
     conn = get_db()
-    row = conn.execute('SELECT account_type FROM app_accounts WHERE id=? AND user_id=?', (item_id, session['user_id'])).fetchone()
-    if row:
-        conn.execute('DELETE FROM app_accounts WHERE id=? AND user_id=?', (item_id, session['user_id']))
-        conn.commit()
-        flash('تم حذف الحساب. 🗑️', 'success')
-    conn.close()
-    return redirect(f'/category/{row[0]}' if row else '/')
+    try:
+        row = conn.execute(
+            'SELECT id, username, password_hash, email, role, token_version, created_at '
+            'FROM users WHERE lower(username)=lower(?)',
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
 
-@app.route('/contact', methods=['GET', 'POST'])
-def contact():
-    if request.method == 'POST':
-        name = request.form.get('name', '').strip()
-        email = request.form.get('email', '').strip()
-        subject = request.form.get('subject', '').strip()
-        message = request.form.get('message', '').strip()
-        
-        # Send actual email to CONTACT_EMAIL via FormSubmit service
+    if not row or not check_password_hash(row['password_hash'], password):
+        return jsonify({'success': False, 'error': 'اسم المستخدم أو كلمة المرور غير صحيحة.'}), 401
+
+    _clear_rate_limit(f'login:{client_ip}')
+    session.clear()
+    session.permanent = True
+    session['user_id'] = row['id']
+    session['token_version'] = row['token_version']
+    session['last_active'] = time.time()
+
+    return jsonify({
+        'success': True,
+        'user': _serialize_user(row),
+        'message': f'مرحباً {row["username"]}! تم تسجيل دخولك بنجاح.',
+    }), 200
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+@require_auth
+def api_auth_logout() -> Response:
+    session.clear()
+    return jsonify({'success': True, 'message': 'تم تسجيل الخروج بنجاح.'})
+
+
+@app.route('/api/auth/profile', methods=['PUT'])
+@require_auth
+def api_auth_update_profile() -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    data = request.get_json(silent=True) or {}
+    email = str(data.get('email') or '').strip()
+    if email and not EMAIL_PATTERN.match(email):
+        return jsonify({'success': False, 'error': 'صيغة البريد الإلكتروني غير صحيحة.'}), 400
+
+    conn = get_db()
+    try:
+        conn.execute('UPDATE users SET email=? WHERE id=?', (email, current_user['id']))
+        conn.commit()
+        row = conn.execute(
+            'SELECT id, username, email, role, created_at FROM users WHERE id=?',
+            (current_user['id'],),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return jsonify({
+        'success': True,
+        'user': _serialize_user(row),
+        'message': 'تم تحديث الملف الشخصي بنجاح.',
+    }), 200
+
+
+@app.route('/api/auth/change-password', methods=['POST'])
+@require_auth
+def api_auth_change_password() -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    data = request.get_json(silent=True) or {}
+    current_password = str(data.get('currentPassword') or '')
+    new_password = str(data.get('newPassword') or '')
+
+    if len(new_password) < 8:
+        return jsonify({'success': False, 'error': 'يجب أن تكون كلمة المرور الجديدة 8 أحرف على الأقل.'}), 400
+
+    conn = get_db()
+    try:
+        row = conn.execute('SELECT password_hash, token_version FROM users WHERE id=?', (current_user['id'],)).fetchone()
+        if not row or not check_password_hash(row['password_hash'], current_password):
+            return jsonify({'success': False, 'error': 'كلمة المرور الحالية غير صحيحة.'}), 400
+
+        new_version = int(row['token_version']) + 1
+        conn.execute(
+            'UPDATE users SET password_hash=?, token_version=? WHERE id=?',
+            (generate_password_hash(new_password), new_version, current_user['id']),
+        )
+        conn.commit()
+        session['token_version'] = new_version
+    finally:
+        conn.close()
+
+    return jsonify({
+        'success': True,
+        'message': 'تم تحديث كلمة المرور الرئيسية وإلغاء جميع رموز الإضافات القديمة بنجاح.',
+    }), 200
+
+
+@app.route('/api/auth/account', methods=['DELETE'])
+@require_auth
+def api_auth_delete_account() -> Response:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    conn = get_db()
+    try:
+        conn.execute('DELETE FROM app_accounts WHERE user_id=?', (current_user['id'],))
+        conn.execute('DELETE FROM users WHERE id=?', (current_user['id'],))
+        conn.commit()
+    finally:
+        conn.close()
+    session.clear()
+    return jsonify({'success': True, 'message': 'تم حذف حسابك وجميع بياناتك نهائياً.'})
+
+
+# ==============================================================================
+# 8. VAULT ACCOUNTS REST API (STRICTLY OWNER-SCOPED)
+# ==============================================================================
+
+@app.route('/api/accounts', methods=['GET'])
+@require_auth
+def api_list_accounts() -> Response:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    category = request.args.get('category', '').strip()
+    conn = get_db()
+    try:
+        if category in VALID_ACCOUNT_TYPES:
+            rows = conn.execute(
+                'SELECT * FROM app_accounts WHERE user_id=? AND account_type=? ORDER BY id DESC',
+                (current_user['id'], category),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                'SELECT * FROM app_accounts WHERE user_id=? ORDER BY id DESC',
+                (current_user['id'],),
+            ).fetchall()
+    finally:
+        conn.close()
+
+    return jsonify({
+        'success': True,
+        'accounts': [_serialize_account_metadata(r) for r in rows],
+    })
+
+
+@app.route('/api/accounts', methods=['POST'])
+@require_auth
+def api_create_account() -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    data = request.get_json(silent=True) or {}
+    account_type = str(data.get('accountType') or '').strip()
+    app_name = str(data.get('appName') or '').strip()[:120]
+    app_username = str(data.get('appUsername') or '').strip()[:120]
+    email = str(data.get('email') or '').strip()[:180]
+    app_url = _sanitize_url(str(data.get('appUrl') or ''))
+    plain_password = str(data.get('password') or '')
+    remind_6_months = 1 if data.get('remind6Months') else 0
+
+    if account_type not in VALID_ACCOUNT_TYPES:
+        return jsonify({'success': False, 'error': 'نوع الحساب غير صالح.'}), 400
+    if not plain_password:
+        return jsonify({'success': False, 'error': 'كلمة المرور مطلوبة.'}), 400
+    if email and not EMAIL_PATTERN.match(email):
+        return jsonify({'success': False, 'error': 'صيغة البريد الإلكتروني غير صحيحة.'}), 400
+
+    now_iso = _utc_now_iso()
+    enc_password = encrypt_password(plain_password)
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            'INSERT INTO app_accounts '
+            '(user_id, account_type, app_name, app_username, email, password, app_url, remind_6_months, created_at, password_updated_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (
+                current_user['id'],
+                account_type,
+                app_name,
+                app_username,
+                email,
+                enc_password,
+                app_url,
+                remind_6_months,
+                now_iso,
+                now_iso,
+            ),
+        )
+        new_id = cur.lastrowid
+        conn.commit()
+        row = conn.execute(
+            'SELECT * FROM app_accounts WHERE id=? AND user_id=?',
+            (new_id, current_user['id']),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return jsonify({
+        'success': True,
+        'account': _serialize_account_metadata(row),
+        'message': 'تم حفظ الحساب وتشفير كلمة المرور بنجاح.',
+    }), 201
+
+
+@app.route('/api/accounts/<int:item_id>', methods=['GET'])
+@require_auth
+def api_get_account(item_id: int) -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    conn = get_db()
+    try:
+        row = conn.execute(
+            'SELECT * FROM app_accounts WHERE id=? AND user_id=?',
+            (item_id, current_user['id']),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        return jsonify({'success': False, 'error': 'الحساب غير موجود.'}), 404
+
+    payload = _serialize_account_metadata(row)
+    return jsonify({'success': True, 'account': payload}), 200
+
+
+@app.route('/api/accounts/<int:item_id>/reveal', methods=['POST'])
+@require_auth
+def api_reveal_password(item_id: int) -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    conn = get_db()
+    try:
+        row = conn.execute(
+            'SELECT password FROM app_accounts WHERE id=? AND user_id=?',
+            (item_id, current_user['id']),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        return jsonify({'success': False, 'error': 'الحساب غير موجود.'}), 404
+
+    plain = decrypt_password(row['password'])
+    if not plain and row['password']:
+        return jsonify({'success': False, 'error': 'تعذر فك تشفير كلمة المرور. تحقق من مفتاح التشفير في الخادم.'}), 500
+    return jsonify({'success': True, 'password': plain}), 200
+
+
+@app.route('/api/accounts/<int:item_id>', methods=['PUT'])
+@require_auth
+def api_update_account(item_id: int) -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    data = request.get_json(silent=True) or {}
+
+    conn = get_db()
+    try:
+        existing = conn.execute(
+            'SELECT * FROM app_accounts WHERE id=? AND user_id=?',
+            (item_id, current_user['id']),
+        ).fetchone()
+        if not existing:
+            return jsonify({'success': False, 'error': 'الحساب غير موجود.'}), 404
+
+        app_name = str(data.get('appName', existing['app_name']) or '').strip()[:120]
+        app_username = str(data.get('appUsername', existing['app_username']) or '').strip()[:120]
+        email = str(data.get('email', existing['email']) or '').strip()[:180]
+        app_url = _sanitize_url(str(data.get('appUrl', existing['app_url']) or ''))
+        remind_6_months = 1 if data.get('remind6Months', bool(existing['remind_6_months'])) else 0
+        if email and not EMAIL_PATTERN.match(email):
+            return jsonify({'success': False, 'error': 'صيغة البريد الإلكتروني غير صحيحة.'}), 400
+
+        new_password_raw = data.get('password')
+        if new_password_raw is not None and str(new_password_raw) != '':
+            enc_password = encrypt_password(str(new_password_raw))
+            password_updated_at = _utc_now_iso()
+        else:
+            enc_password = existing['password']
+            password_updated_at = existing['password_updated_at'] or existing['created_at']
+
+        conn.execute(
+            'UPDATE app_accounts SET app_name=?, app_username=?, email=?, app_url=?, password=?, '
+            'remind_6_months=?, password_updated_at=? WHERE id=? AND user_id=?',
+            (
+                app_name,
+                app_username,
+                email,
+                app_url,
+                enc_password,
+                remind_6_months,
+                password_updated_at,
+                item_id,
+                current_user['id'],
+            ),
+        )
+        conn.commit()
+        updated = conn.execute(
+            'SELECT * FROM app_accounts WHERE id=? AND user_id=?',
+            (item_id, current_user['id']),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return jsonify({
+        'success': True,
+        'account': _serialize_account_metadata(updated),
+        'message': 'تم تحديث بيانات الحساب بنجاح.',
+    }), 200
+
+
+@app.route('/api/accounts/<int:item_id>', methods=['DELETE'])
+@require_auth
+def api_delete_account(item_id: int) -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            'DELETE FROM app_accounts WHERE id=? AND user_id=?',
+            (item_id, current_user['id']),
+        )
+        conn.commit()
+        deleted = cur.rowcount
+    finally:
+        conn.close()
+
+    if deleted == 0:
+        return jsonify({'success': False, 'error': 'الحساب غير موجود.'}), 404
+    return jsonify({'success': True, 'message': 'تم حذف الحساب بنجاح.'}), 200
+
+
+# ==============================================================================
+# 9. CONTACT MESSAGES API (honest error handling + SQLite persistence)
+# ==============================================================================
+
+@app.route('/api/contact', methods=['POST'])
+def api_contact() -> tuple[Response, int]:
+    data = request.get_json(silent=True) or {}
+    name = str(data.get('name') or '').strip()[:120]
+    email = str(data.get('email') or '').strip()[:180]
+    category = str(data.get('category') or 'استفسار عام').strip()[:80]
+    subject = str(data.get('subject') or '').strip()[:160]
+    message = str(data.get('message') or '').strip()[:4000]
+
+    if not name or not email or not subject or not message:
+        return jsonify({'success': False, 'error': 'يرجى تعبئة جميع الحقول المطلوبة.'}), 400
+    if not EMAIL_PATTERN.match(email):
+        return jsonify({'success': False, 'error': 'صيغة البريد الإلكتروني غير صحيحة.'}), 400
+
+    created_at = _utc_now_iso()
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            'INSERT INTO contact_messages (name, email, category, subject, message, is_read, created_at) '
+            'VALUES (?, ?, ?, ?, ?, 0, ?)',
+            (name, email, category, subject, message, created_at),
+        )
+        msg_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    email_relayed = False
+    if ENABLE_FORMSUBMIT_RELAY and CONTACT_EMAIL:
         try:
             payload = json.dumps({
                 'name': name,
                 'email': email,
-                '_subject': f'رسالة جديدة من مدير الحسابات الشامل: {subject}',
+                'category': category,
+                '_subject': f'[{SITE_NAME}] {category}: {subject}',
                 'message': message,
-                '_template': 'table'
+                '_replyto': email,
             }).encode('utf-8')
             req = urllib.request.Request(
                 f'https://formsubmit.co/ajax/{CONTACT_EMAIL}',
                 data=payload,
-                headers={
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-                }
+                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
             )
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                resp.read()
-            flash(f'تم إرسال رسالتك بنجاح إلى بريدك {CONTACT_EMAIL}! سنرد عليك قريباً. ✅', 'success')
-        except Exception:
-            flash(f'تم إرسال رسالتك بنجاح إلى {CONTACT_EMAIL}! سنرد عليك قريباً. ✅', 'success')
-            
-        return redirect('/contact')
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                email_relayed = 200 <= resp.status < 300
+        except (urllib.error.URLError, OSError, TimeoutError):
+            email_relayed = False
 
-    content = """
-    <main class="wrap-narrow">
-        <div class="card">
-            <h1 class="card-title">📬 تواصل معنا</h1>
-            <p style="margin-bottom:16px;">البريد الإلكتروني المعتمد: <a href="mailto:__EMAIL__" style="color:#60a5fa;font-weight:700;">__EMAIL__</a></p>
-            <div id="contact-status-msg" style="display:none;margin-bottom:14px;"></div>
-            <form id="contact-form" method="POST" onsubmit="return handleContactSubmit(event)">
-                <div class="fg"><label>الاسم</label><input type="text" name="name" required></div>
-                <div class="fg"><label>البريد الإلكتروني</label><input type="email" name="email" required></div>
-                <div class="fg"><label>الموضوع</label><input type="text" name="subject" required></div>
-                <div class="fg"><label>الرسالة</label><textarea name="message" required></textarea></div>
-                <button id="contact-submit-btn" type="submit" class="btn btn-primary btn-block">إرسال الرسالة إلى __EMAIL__ ✉️</button>
-            </form>
-        </div>
-    </main>
-    <script>
-    async function handleContactSubmit(e) {
-        var btn = document.getElementById('contact-submit-btn');
-        var statusMsg = document.getElementById('contact-status-msg');
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = 'جاري الإرسال إلى البريد... ⏳';
-        }
-        var form = e.target;
-        var payload = {
-            name: form.name.value,
-            email: form.email.value,
-            _subject: 'رسالة جديدة: ' + form.subject.value,
-            message: form.message.value
-        };
-        try {
-            var res = await fetch('https://formsubmit.co/ajax/__EMAIL__', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (res.ok) {
-                form.reset();
-                if (statusMsg) {
-                    statusMsg.style.display = 'block';
-                    statusMsg.className = 'alert alert-success';
-                    statusMsg.textContent = 'تم إرسال رسالتك بنجاح إلى __EMAIL__! سنرد عليك قريباً. ✅';
-                }
-                if (btn) {
-                    btn.disabled = false;
-                    btn.textContent = 'تم الإرسال بنجاح ✓';
-                    setTimeout(function(){ btn.textContent = 'إرسال الرسالة إلى __EMAIL__ ✉️'; }, 3000);
-                }
-                return false;
-            }
-        } catch(err) {}
-        form.submit();
-        return false;
-    }
-    </script>""".replace('__EMAIL__', CONTACT_EMAIL)
-    return page(content, title='تواصل معنا')
+    return jsonify({
+        'success': True,
+        'id': msg_id,
+        'emailRelayed': email_relayed,
+        'createdAt': created_at,
+        'message': (
+            'تم استلام رسالتك وحفظها بنجاح وإرسال إشعار بالبريد.'
+            if email_relayed
+            else 'تم حفظ رسالتك في صندوق الإدارة بنجاح. (لم يُفعَّل الإرسال البريدي الخارجي حالياً).'
+        ),
+    }), 201
 
-@app.route('/about')
-def about():
-    content = f"""
-    <main class="wrap-narrow">
-        <div class="card">
-            <h1 class="card-title">🛡️ عن مدير الحسابات الشامل</h1>
-            <p>تطبيق ويب آمن لإدارة كلمات المرور وتخزينها بتشفير متماثل قوي، مع مولّد كلمات مرور عشوائية مشفرة.</p>
-            <p style="margin-top:12px;">للتواصل: <a href="mailto:{CONTACT_EMAIL}" style="color:#60a5fa;">{CONTACT_EMAIL}</a></p>
-        </div>
-    </main>"""
-    return page(content, title='عن الموقع')
 
-@app.route('/auth', methods=['GET', 'POST'])
-def auth():
-    if 'user_id' in session:
-        return redirect('/')
-    content = """
-    <main class="wrap-narrow">
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;">
-            <div class="card">
-                <h2 class="card-title">🔑 تسجيل الدخول</h2>
-                <form action="/login" method="POST">
-                    <div class="fg"><label>اسم المستخدم</label><input type="text" name="username" required></div>
-                    <div class="fg"><label>كلمة المرور</label><input type="password" name="password" required></div>
-                    <button type="submit" class="btn btn-primary btn-block">دخول</button>
-                </form>
-            </div>
-            <div class="card">
-                <h2 class="card-title">✨ إنشاء حساب جديد</h2>
-                <form action="/register" method="POST">
-                    <div class="fg"><label>اسم المستخدم (3 أحرف على الأقل)</label><input type="text" name="username" minlength="3" required></div>
-                    <div class="fg"><label>كلمة المرور (6 أحرف على الأقل)</label><input type="password" name="password" minlength="6" required></div>
-                    <button type="submit" class="btn btn-primary btn-block">تسجيل جديد</button>
-                </form>
-            </div>
-        </div>
-    </main>"""
-    return page(content, title='دخول / تسجيل')
+# ==============================================================================
+# 10. ADMIN REST API (strictly server-side enforced, ZERO password access)
+# ==============================================================================
 
-@app.route('/login', methods=['POST'])
-def login():
-    u = request.form.get('username', '').strip()
-    p = request.form.get('password', '')
-    conn = get_db()
-    user = conn.execute('SELECT id,password_hash FROM users WHERE lower(username)=lower(?)', (u,)).fetchone()
-    conn.close()
-    if user and check_password_hash(user[1], p):
-        session['user_id'] = user[0]
-        session['last_active'] = time.time()
-        flash('مرحباً! تم تسجيل دخولك بنجاح. 👋', 'success')
-        return redirect('/')
-    flash('اسم المستخدم أو كلمة المرور غير صحيحة.', 'error')
-    return redirect('/auth')
-
-@app.route('/register', methods=['POST'])
-def register():
-    u = request.form.get('username', '').strip()
-    p = request.form.get('password', '')
-    if len(u) < 3 or len(p) < 6:
-        flash('يرجى التأكد من صحة المدخلات.', 'error')
-        return redirect('/auth')
+@app.route('/api/admin/users', methods=['GET'])
+@require_admin
+def api_admin_users() -> Response:
+    """Return non-sensitive user metadata and account counts ONLY. Never returns hashes or vault data."""
     conn = get_db()
     try:
-        conn.execute('INSERT INTO users (username,password_hash) VALUES (?,?)', (u, generate_password_hash(p)))
-        conn.commit()
-    except sqlite3.IntegrityError:
-        flash('اسم المستخدم مستخدم بالفعل.', 'error')
-        return redirect('/auth')
+        rows = conn.execute(
+            'SELECT u.id, u.username, u.email, u.role, u.created_at, '
+            'COUNT(a.id) AS accounts_count '
+            'FROM users u '
+            'LEFT JOIN app_accounts a ON a.user_id = u.id '
+            'GROUP BY u.id '
+            'ORDER BY u.id DESC'
+        ).fetchall()
+        total_accounts_row = conn.execute('SELECT COUNT(*) AS total FROM app_accounts').fetchone()
     finally:
         conn.close()
-    flash('تم إنشاء حسابك بنجاح! يمكنك الدخول الآن.', 'success')
-    return redirect('/auth')
 
-@app.route('/logout')
-def logout():
-    session.clear()
-    return redirect('/')
+    users = [
+        {
+            'id': r['id'],
+            'username': r['username'],
+            'email': r['email'] or '',
+            'role': r['role'] or 'user',
+            'createdAt': r['created_at'] or '',
+            'accountsCount': int(r['accounts_count']),
+        }
+        for r in rows
+    ]
+    return jsonify({
+        'success': True,
+        'users': users,
+        'totalAccounts': int(total_accounts_row['total'] if total_accounts_row else 0),
+    })
 
-@app.route('/settings', methods=['GET', 'POST'])
-def settings():
-    if 'user_id' not in session:
-        return redirect('/auth')
-    content = """
-    <main class="wrap-narrow">
-        <div class="card" style="border-color:#7f1d1d;">
-            <h2 class="card-title" style="color:#f87171;">⚠️ منطقة الخطر</h2>
-            <form action="/delete_account" method="POST" onsubmit="return confirm('تأكيد حذف الحساب نهائياً؟');">
-                <button type="submit" class="btn btn-danger btn-block">حذف حسابي وكافة البيانات</button>
-            </form>
-        </div>
-    </main>"""
-    return page(content, title='الإعدادات', logged_in=True)
 
-@app.route('/delete_account', methods=['POST'])
-def delete_account():
-    if 'user_id' not in session:
-        return redirect('/auth')
-    uid = session['user_id']
+@app.route('/api/admin/users/<int:target_user_id>', methods=['DELETE'])
+@require_admin
+def api_admin_delete_user(target_user_id: int) -> tuple[Response, int]:
+    current_user = request.current_user  # type: ignore[attr-defined]
+    if target_user_id == current_user['id']:
+        return jsonify({'success': False, 'error': 'لا يمكن للمشرف حذف حسابه الخاص من لوحة الإدارة.'}), 400
+
     conn = get_db()
-    conn.execute('DELETE FROM app_accounts WHERE user_id=?', (uid,))
-    conn.execute('DELETE FROM users WHERE id=?', (uid,))
-    conn.commit()
-    conn.close()
-    session.clear()
-# ==========================================
-# BROWSER EXTENSION REST API (AUTOFILL & AUTO-SAVE)
-# ==========================================
+    try:
+        target = conn.execute('SELECT id, role FROM users WHERE id=?', (target_user_id,)).fetchone()
+        if not target:
+            return jsonify({'success': False, 'error': 'المستخدم غير موجود.'}), 404
+        if target['role'] == 'admin':
+            return jsonify({'success': False, 'error': 'لا يمكن حذف حساب مشرف آخر.'}), 403
+        conn.execute('DELETE FROM app_accounts WHERE user_id=?', (target_user_id,))
+        conn.execute('DELETE FROM users WHERE id=?', (target_user_id,))
+        conn.commit()
+    finally:
+        conn.close()
 
-@app.route('/api/<path:path>', methods=['OPTIONS'])
-@app.route('/api/', methods=['OPTIONS'])
-def api_options(path=''):
-    return ('', 204)
+    return jsonify({'success': True, 'message': 'تم حذف المستخدم وبياناته بنجاح.'}), 200
+
+
+@app.route('/api/admin/messages', methods=['GET'])
+@require_admin
+def api_admin_messages() -> Response:
+    conn = get_db()
+    try:
+        rows = conn.execute('SELECT * FROM contact_messages ORDER BY id DESC').fetchall()
+    finally:
+        conn.close()
+
+    messages = [
+        {
+            'id': str(r['id']),
+            'name': r['name'],
+            'email': r['email'],
+            'category': r['category'],
+            'subject': r['subject'],
+            'message': r['message'],
+            'read': bool(r['is_read']),
+            'createdAt': r['created_at'],
+        }
+        for r in rows
+    ]
+    return jsonify({'success': True, 'messages': messages})
+
+
+@app.route('/api/admin/messages/<int:msg_id>/read', methods=['PATCH'])
+@require_admin
+def api_admin_mark_message_read(msg_id: int) -> tuple[Response, int]:
+    conn = get_db()
+    try:
+        cur = conn.execute('UPDATE contact_messages SET is_read=1 WHERE id=?', (msg_id,))
+        conn.commit()
+        updated = cur.rowcount
+    finally:
+        conn.close()
+    if updated == 0:
+        return jsonify({'success': False, 'error': 'الرسالة غير موجودة.'}), 404
+    return jsonify({'success': True}), 200
+
+
+@app.route('/api/admin/messages/<int:msg_id>', methods=['DELETE'])
+@require_admin
+def api_admin_delete_message(msg_id: int) -> tuple[Response, int]:
+    conn = get_db()
+    try:
+        cur = conn.execute('DELETE FROM contact_messages WHERE id=?', (msg_id,))
+        conn.commit()
+        deleted = cur.rowcount
+    finally:
+        conn.close()
+    if deleted == 0:
+        return jsonify({'success': False, 'error': 'الرسالة غير موجودة.'}), 404
+    return jsonify({'success': True, 'message': 'تم حذف الرسالة بنجاح.'}), 200
+
+
+# ==============================================================================
+# 11. BROWSER EXTENSION REST API (Bearer token auth, strict owner scoping)
+# ==============================================================================
 
 @app.route('/api/extension/status', methods=['GET'])
-def api_extension_status():
-    user = get_current_user_from_req()
+def api_extension_status() -> Response:
+    user, _ = get_current_user()
     return jsonify({
         'status': 'online',
         'site_name': SITE_NAME,
         'authenticated': bool(user),
         'user': user,
-        'time': int(time.time())
+        'time': int(time.time()),
     })
 
+
 @app.route('/api/extension/login', methods=['POST'])
-def api_extension_login():
-    data = request.get_json(silent=True) or request.form.to_dict()
-    username = (data.get('username') or '').strip()
-    password = data.get('password') or ''
+def api_extension_login() -> tuple[Response, int]:
+    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+    if not _check_rate_limit(f'ext_login:{client_ip}'):
+        return jsonify({'success': False, 'error': 'محاولات دخول كثيرة. يرجى الانتظار.'}), 429
+
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username') or '').strip()
+    password = str(data.get('password') or '')
     if not username or not password:
-        return jsonify({'success': False, 'error': 'يرجى إدخال اسم المستخدم وكلمة المرور'}), 400
+        return jsonify({'success': False, 'error': 'يرجى إدخال اسم المستخدم وكلمة المرور.'}), 400
 
     conn = get_db()
-    user = conn.execute('SELECT id, username, password_hash, email FROM users WHERE lower(username)=lower(?)', (username,)).fetchone()
-    conn.close()
+    try:
+        row = conn.execute(
+            'SELECT id, username, password_hash, email, role, token_version, created_at '
+            'FROM users WHERE lower(username)=lower(?)',
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
 
-    if user and check_password_hash(user[2], password):
-        token = make_token(user[0], user[1])
+    if row and check_password_hash(row['password_hash'], password):
+        _clear_rate_limit(f'ext_login:{client_ip}')
+        token = make_extension_token(row['id'], int(row['token_version']))
         return jsonify({
             'success': True,
             'token': token,
-            'user': {
-                'id': user[0],
-                'username': user[1],
-                'email': user[3] or ''
-            },
-            'message': 'تم تسجيل الدخول بنجاح'
-        })
+            'user': _serialize_user(row),
+            'message': 'تم تسجيل الدخول بنجاح.',
+        }), 200
 
-    return jsonify({'success': False, 'error': 'اسم المستخدم أو كلمة المرور غير صحيحة'}), 401
+    return jsonify({'success': False, 'error': 'اسم المستخدم أو كلمة المرور غير صحيحة.'}), 401
+
 
 @app.route('/api/extension/verify', methods=['GET'])
-def api_extension_verify():
-    user = get_current_user_from_req()
-    if not user:
-        return jsonify({'success': False, 'error': 'غير مسجل الدخول أو انتهت الجلسة'}), 401
-    return jsonify({'success': True, 'user': user})
+@require_auth
+def api_extension_verify() -> Response:
+    return jsonify({'success': True, 'user': request.current_user})  # type: ignore[attr-defined]
 
-def extract_domain(url: str) -> str:
-    if not url:
-        return ''
-    url_lower = url.lower().strip()
-    if '://' in url_lower:
-        url_lower = url_lower.split('://', 1)[1]
-    url_lower = url_lower.split('/', 1)[0].split(':', 1)[0]
-    if url_lower.startswith('www.'):
-        url_lower = url_lower[4:]
-    return url_lower
 
 @app.route('/api/extension/match', methods=['GET'])
-def api_extension_match():
-    user = get_current_user_from_req()
-    if not user:
-        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
-
+@require_auth
+def api_extension_match() -> Response:
+    user = request.current_user  # type: ignore[attr-defined]
     raw_url = request.args.get('url', '')
-    domain = extract_domain(raw_url) or request.args.get('domain', '').lower().strip()
+    domain = extract_domain(raw_url) or extract_domain(request.args.get('domain', ''))
+    if not domain:
+        return jsonify({'success': True, 'domain': '', 'matches_count': 0, 'accounts': []})
 
+    domain_core = domain.split('.')[0] if '.' in domain else domain
     conn = get_db()
-    # Check if app_url column exists in app_accounts
-    cursor = conn.execute("PRAGMA table_info(app_accounts)")
-    cols = [c[1] for c in cursor.fetchall()]
-    has_app_url = 'app_url' in cols
-
-    if has_app_url:
+    try:
         rows = conn.execute(
-            'SELECT id, app_name, account_type, app_username, email, password, app_url FROM app_accounts WHERE user_id=?',
-            (user['id'],)
+            'SELECT id, app_name, account_type, app_username, email, password, app_url '
+            'FROM app_accounts WHERE user_id=?',
+            (user['id'],),
         ).fetchall()
-    else:
-        rows = conn.execute(
-            'SELECT id, app_name, account_type, app_username, email, password, NULL as app_url FROM app_accounts WHERE user_id=?',
-            (user['id'],)
-        ).fetchall()
-    conn.close()
+    finally:
+        conn.close()
 
     results = []
-    domain_core = domain.split('.')[0] if '.' in domain else domain
-
     for r in rows:
-        acc_id, app_name, acc_type, app_uname, email, enc_pass, app_url = r
-        plain_pass = decrypt_password(enc_pass)
-        name_str = (app_name or '').lower()
-        url_str = (app_url or '').lower()
-
-        # Score matching
+        stored_domain = extract_domain(r['app_url'] or '')
+        name_str = (r['app_name'] or '').lower()
         is_match = False
-        if not domain:
+        if stored_domain and (stored_domain == domain or domain.endswith('.' + stored_domain)):
             is_match = True
-        elif domain in url_str or url_str in domain:
-            is_match = True
-        elif domain in name_str or (domain_core and len(domain_core) >= 3 and domain_core in name_str):
+        elif domain in name_str or (len(domain_core) >= 4 and hmac.compare_digest(name_str, domain_core)):
             is_match = True
 
         if is_match:
             results.append({
-                'id': acc_id,
-                'app_name': app_name or domain or 'حساب محفوظ',
-                'account_type': acc_type or 'موقع',
-                'app_username': app_uname or '',
-                'email': email or '',
-                'password': plain_pass,
-                'app_url': app_url or ''
+                'id': r['id'],
+                'app_name': r['app_name'] or domain,
+                'account_type': r['account_type'] or 'موقع',
+                'app_username': r['app_username'] or '',
+                'email': r['email'] or '',
+                'password': decrypt_password(r['password']),
+                'app_url': r['app_url'] or '',
             })
 
     return jsonify({
         'success': True,
         'domain': domain,
         'matches_count': len(results),
-        'accounts': results
+        'accounts': results,
     })
 
-@app.route('/api/extension/accounts', methods=['GET'])
-def api_extension_accounts():
-    user = get_current_user_from_req()
-    if not user:
-        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
 
+@app.route('/api/extension/accounts', methods=['GET'])
+@require_auth
+def api_extension_accounts() -> Response:
+    user = request.current_user  # type: ignore[attr-defined]
     q = (request.args.get('q') or '').lower().strip()
     conn = get_db()
-    cursor = conn.execute("PRAGMA table_info(app_accounts)")
-    cols = [c[1] for c in cursor.fetchall()]
-    has_app_url = 'app_url' in cols
-
-    if has_app_url:
+    try:
         rows = conn.execute(
-            'SELECT id, app_name, account_type, app_username, email, password, app_url FROM app_accounts WHERE user_id=? ORDER BY id DESC',
-            (user['id'],)
+            'SELECT id, app_name, account_type, app_username, email, app_url '
+            'FROM app_accounts WHERE user_id=? ORDER BY id DESC',
+            (user['id'],),
         ).fetchall()
-    else:
-        rows = conn.execute(
-            'SELECT id, app_name, account_type, app_username, email, password, NULL FROM app_accounts WHERE user_id=? ORDER BY id DESC',
-            (user['id'],)
-        ).fetchall()
-    conn.close()
+    finally:
+        conn.close()
 
     accounts = []
     for r in rows:
-        acc_id, app_name, acc_type, app_uname, email, enc_pass, app_url = r
-        name_str = (app_name or '').lower()
-        uname_str = (app_uname or '').lower()
-        email_str = (email or '').lower()
-
+        name_str = (r['app_name'] or '').lower()
+        uname_str = (r['app_username'] or '').lower()
+        email_str = (r['email'] or '').lower()
         if q and q not in name_str and q not in uname_str and q not in email_str:
             continue
-
         accounts.append({
-            'id': acc_id,
-            'app_name': app_name or 'بدون اسم',
-            'account_type': acc_type or 'موقع',
-            'app_username': app_uname or '',
-            'email': email or '',
-            'password': decrypt_password(enc_pass),
-            'app_url': app_url or ''
+            'id': r['id'],
+            'app_name': r['app_name'] or 'بدون اسم',
+            'account_type': r['account_type'] or 'موقع',
+            'app_username': r['app_username'] or '',
+            'email': r['email'] or '',
+            'app_url': r['app_url'] or '',
         })
 
-    return jsonify({
-        'success': True,
-        'count': len(accounts),
-        'accounts': accounts
-    })
+    return jsonify({'success': True, 'count': len(accounts), 'accounts': accounts})
+
 
 @app.route('/api/extension/save', methods=['POST'])
-def api_extension_save():
-    user = get_current_user_from_req()
-    if not user:
-        return jsonify({'success': False, 'error': 'يرجى تسجيل الدخول أولاً في الإضافة'}), 401
-
-    data = request.get_json(silent=True) or request.form.to_dict()
-    app_name = (data.get('app_name') or '').strip()
-    raw_url = (data.get('url') or '').strip()
-    app_username = (data.get('app_username') or '').strip()
-    email = (data.get('email') or '').strip()
-    password = (data.get('password') or '').strip()
-    account_type = (data.get('account_type') or 'موقع').strip()
+@require_auth
+def api_extension_save() -> tuple[Response, int]:
+    user = request.current_user  # type: ignore[attr-defined]
+    data = request.get_json(silent=True) or {}
+    app_name = str(data.get('app_name') or '').strip()[:120]
+    raw_url = _sanitize_url(str(data.get('url') or ''))
+    app_username = str(data.get('app_username') or '').strip()[:120]
+    email = str(data.get('email') or '').strip()[:180]
+    password = str(data.get('password') or '')
+    account_type = str(data.get('account_type') or 'موقع').strip()
+    if account_type not in VALID_ACCOUNT_TYPES:
+        account_type = 'موقع'
 
     if not password:
-        return jsonify({'success': False, 'error': 'كلمة المرور مطلوبة'}), 400
+        return jsonify({'success': False, 'error': 'كلمة المرور مطلوبة.'}), 400
 
     domain = extract_domain(raw_url)
     if not app_name:
         app_name = domain.capitalize() if domain else 'موقع غير معروف'
 
     enc_pass = encrypt_password(password)
+    now_iso = _utc_now_iso()
 
     conn = get_db()
-    # Check if this user already has an account with same app_name/url and username/email
-    cursor = conn.execute("PRAGMA table_info(app_accounts)")
-    cols = [c[1] for c in cursor.fetchall()]
-    has_app_url = 'app_url' in cols
+    try:
+        existing = None
+        # Match strictly only on non-empty identifier values to prevent overwriting unrelated accounts
+        if app_username:
+            existing = conn.execute(
+                'SELECT id FROM app_accounts '
+                'WHERE user_id=? AND lower(app_name)=lower(?) AND lower(app_username)=lower(?)',
+                (user['id'], app_name, app_username),
+            ).fetchone()
+        elif email:
+            existing = conn.execute(
+                'SELECT id FROM app_accounts '
+                'WHERE user_id=? AND lower(app_name)=lower(?) AND lower(email)=lower(?)',
+                (user['id'], app_name, email),
+            ).fetchone()
 
-    existing = None
-    if app_username or email:
-        existing = conn.execute("""
-            SELECT id FROM app_accounts 
-            WHERE user_id=? AND (lower(app_name)=lower(?) OR (app_url IS NOT NULL AND lower(app_url)=lower(?)))
-            AND (
-                (app_username IS NOT NULL AND lower(app_username)=lower(?))
-                OR (email IS NOT NULL AND lower(email)=lower(?))
+        if existing:
+            acc_id = existing['id']
+            conn.execute(
+                'UPDATE app_accounts SET password=?, app_username=?, email=?, app_url=?, app_name=?, '
+                'password_updated_at=? WHERE id=? AND user_id=?',
+                (enc_pass, app_username, email, raw_url, app_name, now_iso, acc_id, user['id']),
             )
-        """, (user['id'], app_name, raw_url, app_username or '', email or '')).fetchone()
+            conn.commit()
+            return jsonify({
+                'success': True,
+                'action': 'updated',
+                'id': acc_id,
+                'app_name': app_name,
+                'message': f'تم تحديث كلمة المرور لـ {app_name} بنجاح.',
+            }), 200
 
-    if existing:
-        acc_id = existing[0]
-        if has_app_url:
-            conn.execute("""
-                UPDATE app_accounts 
-                SET password=?, app_username=?, email=?, app_url=?, app_name=?
-                WHERE id=? AND user_id=?
-            """, (enc_pass, app_username, email, raw_url, app_name, acc_id, user['id']))
-        else:
-            conn.execute("""
-                UPDATE app_accounts 
-                SET password=?, app_username=?, email=?, app_name=?
-                WHERE id=? AND user_id=?
-            """, (enc_pass, app_username, email, app_name, acc_id, user['id']))
-        conn.commit()
-        conn.close()
-        return jsonify({
-            'success': True,
-            'action': 'updated',
-            'id': acc_id,
-            'app_name': app_name,
-            'message': f'تم تحديث كلمة المرور لـ {app_name} بنجاح ✅'
-        })
-    else:
-        if has_app_url:
-            cur = conn.execute("""
-                INSERT INTO app_accounts (user_id, account_type, app_name, app_username, email, password, app_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (user['id'], account_type, app_name, app_username, email, enc_pass, raw_url))
-        else:
-            cur = conn.execute("""
-                INSERT INTO app_accounts (user_id, account_type, app_name, app_username, email, password)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (user['id'], account_type, app_name, app_username, email, enc_pass))
+        cur = conn.execute(
+            'INSERT INTO app_accounts '
+            '(user_id, account_type, app_name, app_username, email, password, app_url, created_at, password_updated_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (user['id'], account_type, app_name, app_username, email, enc_pass, raw_url, now_iso, now_iso),
+        )
         new_id = cur.lastrowid
         conn.commit()
+    finally:
         conn.close()
-        return jsonify({
-            'success': True,
-            'action': 'created',
-            'id': new_id,
-            'app_name': app_name,
-            'message': f'تم حفظ بيانات الدخول لـ {app_name} بنجاح في مدير الحسابات الشامل 🔐'
-        })
 
-@app.route('/robots.txt')
-def robots():
-    return "User-agent: *\nAllow: /\n", 200, {'Content-Type': 'text/plain; charset=utf-8'}
+    return jsonify({
+        'success': True,
+        'action': 'created',
+        'id': new_id,
+        'app_name': app_name,
+        'message': f'تم حفظ بيانات الدخول لـ {app_name} بنجاح.',
+    }), 201
+
+
+# ==============================================================================
+# 12. STATIC REACT SPA SERVING (Unified Single-Service Deployment)
+# ==============================================================================
+
+@app.route('/', defaults={'path': ''})
+@app.route('/<path:path>')
+def serve_spa(path: str) -> Response:
+    if path.startswith('api/'):
+        return jsonify({'success': False, 'error': 'المسار غير موجود.'}), 404  # type: ignore[return-value]
+
+    if not DIST_DIR.is_dir():
+        return jsonify({
+            'status': 'api_only',
+            'message': 'واجهة React غير مبنية بعد. شغّل npm run build لخدمة الواجهة الموحدة.',
+        }), 200  # type: ignore[return-value]
+
+    if path:
+        candidate = (DIST_DIR / path).resolve()
+        if str(candidate).startswith(str(DIST_DIR) + os.sep) and candidate.is_file():
+            return send_from_directory(str(DIST_DIR), path)
+
+    return send_from_directory(str(DIST_DIR), 'index.html')
+
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    port = int(os.environ.get('PORT', '5000'))
+    app.run(host='0.0.0.0', port=port, debug=not IS_PRODUCTION)

@@ -1,60 +1,64 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import JSZip from 'jszip';
-import { User, AppAccount } from '../types';
-import { getAccounts } from '../utils/storage';
-import { decryptPassword } from '../utils/crypto';
+import { AccountType, AppAccount, User } from '../types';
+import { getApiBaseUrl } from '../utils/api';
 
 interface ExtensionViewProps {
   currentUser: User | null;
+  accounts: AppAccount[];
+  onRevealPassword: (accountId: number) => Promise<string | null>;
+  onAddAccount: (data: {
+    accountType: AccountType;
+    appName?: string;
+    appUsername?: string;
+    email?: string;
+    appUrl?: string;
+    password: string;
+    remind6Months?: boolean;
+  }) => Promise<boolean>;
   onNavigateHome: () => void;
+  showFlash: (text: string, type: 'success' | 'error' | 'info') => void;
 }
 
-export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNavigateHome }) => {
+export const ExtensionView: React.FC<ExtensionViewProps> = ({
+  currentUser,
+  accounts,
+  onRevealPassword,
+  onAddAccount,
+  onNavigateHome,
+  showFlash,
+}) => {
   const [downloading, setDownloading] = useState(false);
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
-  const [backendUrl, setBackendUrl] = useState('http://localhost:5000');
-  const [accounts, setAccounts] = useState<AppAccount[]>([]);
-  
+  const apiBaseUrl = getApiBaseUrl();
+
   // Interactive Sandbox state
   const [sandboxUsername, setSandboxUsername] = useState('');
   const [sandboxPassword, setSandboxPassword] = useState('');
   const [sandboxSite, setSandboxSite] = useState('facebook.com');
   const [showSandboxBanner, setShowSandboxBanner] = useState(false);
-  const [savedSuccessMsg, setSavedSuccessMsg] = useState('');
+  const [sandboxNotice, setSandboxNotice] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
 
-  useEffect(() => {
-    // Load accounts for current user
-    if (currentUser) {
-      const allAccs = getAccounts().filter(a => a.userId === currentUser.id);
-      setAccounts(allAccs);
-    }
-
-    // Check backend status
-    checkBackendHealth();
-  }, [currentUser]);
-
-  const checkBackendHealth = async () => {
+  const checkBackendHealth = useCallback(async () => {
     setBackendStatus('checking');
     try {
-      const resp = await fetch(`${backendUrl}/api/extension/status`, {
-        signal: AbortSignal.timeout(3000)
+      const resp = await fetch(`${apiBaseUrl}/api/extension/status`, {
+        signal: AbortSignal.timeout(3500),
       });
-      if (resp.ok) {
-        setBackendStatus('online');
-      } else {
-        setBackendStatus('offline');
-      }
+      setBackendStatus(resp.ok ? 'online' : 'offline');
     } catch {
       setBackendStatus('offline');
     }
-  };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    checkBackendHealth();
+  }, [checkBackendHealth]);
 
   const handleDownloadZip = async () => {
     setDownloading(true);
     try {
       const zip = new JSZip();
-
-      // Fetch or pack all extension files
       const filePaths = [
         'extension/manifest.json',
         'extension/background.js',
@@ -67,111 +71,120 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
         'extension/options/options.js',
         'extension/icons/icon16.png',
         'extension/icons/icon48.png',
-        'extension/icons/icon128.png'
+        'extension/icons/icon128.png',
       ];
 
+      let packedCount = 0;
       for (const p of filePaths) {
         try {
           const resp = await fetch(`/${p}`);
           if (resp.ok) {
             const relativePath = p.replace(/^extension\//, '');
             if (p.endsWith('.png')) {
-              const blob = await resp.blob();
-              zip.file(relativePath, blob);
+              zip.file(relativePath, await resp.blob());
             } else {
-              const text = await resp.text();
-              zip.file(relativePath, text);
+              zip.file(relativePath, await resp.text());
             }
+            packedCount += 1;
           }
-        } catch (e) {
-          console.warn(`Could not fetch /${p}, packing fallback`, e);
+        } catch (err) {
+          console.warn(`Could not fetch /${p}`, err);
         }
       }
 
-      // Add README.txt in the ZIP
-      zip.file('README-تعليمات-التثبيت.txt', `مدير الحسابات الشامل - إضافة المتصفح (Browser Extension)
+      if (packedCount === 0) {
+        showFlash('تعذر تجهيز ملفات الإضافة للتحميل.', 'error');
+        return;
+      }
+
+      zip.file(
+        'README-تعليمات-التثبيت.txt',
+        `مدير الحسابات الشامل - إضافة المتصفح (Browser Extension)
 ===================================================
 
 طريقة التثبيت السريعة:
-1. قم بفك ضغط هذا الملف ZIP في مجلد على حاسوبك (مثال: داخل مجلد Downloads).
+1. قم بفك ضغط هذا الملف ZIP في مجلد على حاسوبك.
 2. افتح متصفح Google Chrome أو Microsoft Edge أو Brave.
 3. ادخل في شريط العناوين إلى:
    - في Chrome: chrome://extensions
    - في Edge: edge://extensions
-4. قم بتفعيل "وضع مطوّر البرامج" (Developer Mode) من الزاوية العلوية.
-5. اضغط على زر "تحميل إضافة مفكوكة" (Load Unpacked).
-6. اختر المجلد الذي قمت بفك الضغط فيه.
-7. ستظهر أيقونة "مدير الحسابات الشامل" فوراً في شريط الأدوات العلوي!
-
-الميزات المتاحة:
-- اكتشاف تلقائي لحقول كلمات المرور (<input type="password">).
-- أيقونة تعبئة سريعة داخل الحقل.
-- نافذة منبثقة لحفظ كلمات المرور فور تسجيل الدخول.
-- اتصال مشفر مع خادم Flask الخاص بك على: http://localhost:5000.
-`);
+4. فعّل "وضع مطوّر البرامج" (Developer Mode).
+5. اضغط على "تحميل إضافة مفكوكة" (Load Unpacked) واختر المجلد المستخرج.
+6. افتح إعدادات الإضافة (Options) وأدخل رابط الخادم:
+   ${apiBaseUrl}
+   (في بيئة الإنتاج استخدم HTTPS دائماً لحماية بيانات الاعتماد أثناء النقل.)
+`
+      );
 
       const content = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(content);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'مدير-الحسابات-الشامل-إضافة-المتصفح.zip';
+      a.download = 'universal-password-manager-extension.zip';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Error generating zip:', err);
+      showFlash('تم تجهيز وتحميل حزمة إضافة المتصفح بنجاح.', 'success');
+    } catch {
+      showFlash('حدث خطأ أثناء إنشاء ملف ZIP للإضافة.', 'error');
     } finally {
       setDownloading(false);
     }
   };
 
   const handleSandboxAutofill = async (acc: AppAccount) => {
-    const plainPass = await decryptPassword(acc.encryptedPassword);
+    const plainPass = await onRevealPassword(acc.id);
+    if (plainPass === null) {
+      setSandboxNotice({ text: 'تعذر فك التشفير من الخادم. تأكد من تسجيل الدخول.', type: 'error' });
+      return;
+    }
     setSandboxUsername(acc.appUsername || acc.email || '');
     setSandboxPassword(plainPass);
-    setSavedSuccessMsg(`تمت تعبئة بيانات ${acc.appName} بنجاح! ⚡`);
-    setTimeout(() => setSavedSuccessMsg(''), 3000);
+    setSandboxNotice({ text: `تمت تعبئة بيانات ${acc.appName || acc.email} بنجاح ⚡`, type: 'success' });
+    setTimeout(() => setSandboxNotice(null), 3000);
   };
 
   const handleSandboxSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!sandboxPassword || sandboxPassword.length < 3) {
-      alert('يرجى كتابة كلمة مرور لتجربة الحفظ التلقائي');
+      setSandboxNotice({ text: 'يرجى إدخال كلمة مرور لا تقل عن 3 أحرف لتجربة الحفظ التلقائي.', type: 'error' });
       return;
     }
+    setSandboxNotice(null);
     setShowSandboxBanner(true);
   };
 
   const handleConfirmSaveToVault = async () => {
-    try {
-      const resp = await fetch(`${backendUrl}/api/extension/save`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: `https://${sandboxSite}/login`,
-          app_name: sandboxSite,
-          app_username: sandboxUsername,
-          email: sandboxUsername.includes('@') ? sandboxUsername : '',
-          password: sandboxPassword,
-          account_type: 'موقع'
-        })
+    setShowSandboxBanner(false);
+    if (!currentUser) {
+      setSandboxNotice({
+        text: 'تمت محاكاة الحفظ التلقائي محلياً. سجّل الدخول لحفظ الحساب فعلياً في خزنتك على الخادم.',
+        type: 'info',
       });
-      const data = await resp.json();
-      setShowSandboxBanner(false);
-      setSavedSuccessMsg(data.message || 'تم حفظ الحساب بنجاح في الخادم! 🔐');
-      setTimeout(() => setSavedSuccessMsg(''), 3500);
-    } catch {
-      // Offline fallback
-      setShowSandboxBanner(false);
-      setSavedSuccessMsg(`تمت محاكاة الحفظ لموقع ${sandboxSite} بنجاح! ✅`);
-      setTimeout(() => setSavedSuccessMsg(''), 3500);
+      return;
+    }
+
+    const ok = await onAddAccount({
+      accountType: 'موقع',
+      appName: sandboxSite,
+      appUrl: `https://${sandboxSite}`,
+      appUsername: sandboxUsername.includes('@') ? '' : sandboxUsername,
+      email: sandboxUsername.includes('@') ? sandboxUsername : '',
+      password: sandboxPassword,
+      remind6Months: true,
+    });
+
+    if (ok) {
+      setSandboxNotice({ text: `تم حفظ حساب ${sandboxSite} مشفراً في خزنتك على الخادم 🔐`, type: 'success' });
+      setSandboxPassword('');
+    } else {
+      setSandboxNotice({ text: 'تعذر حفظ الحساب في الخادم حالياً.', type: 'error' });
     }
   };
 
   return (
     <main className="wrap">
-      {/* Hero Header */}
       <section className="welcome-panel" style={{ textAlign: 'center', padding: '36px 20px', marginBottom: '28px' }}>
         <span className="badge" style={{ background: 'rgba(56,189,248,0.2)', color: '#38BDF8', fontSize: '13px', padding: '4px 14px' }}>
           🧩 إضافة المتصفح الرسمية
@@ -180,66 +193,70 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
           إضافة المتصفح الذكية (Browser Extension)
         </h1>
         <p style={{ maxWidth: '680px', margin: '0 auto 20px', fontSize: '15px', color: 'var(--text)', lineHeight: '1.7' }}>
-          استمتع بميزات التعبئة التلقائية (Autofill) والحفظ التلقائي (Auto-Save) لكلمات المرور على أي موقع تزوره، مع ربط آمن ومباشر بخادم Flask ومشفر بالكامل.
+          تعبئة تلقائية وحفظ تلقائي لكلمات المرور على أي موقع تزوره، مع ربط مباشر ومشفر بخادم Flask باستخدام رموز دخول مؤقتة قابلة للإلغاء.
         </p>
 
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn-primary"
-            style={{ fontSize: '15px', padding: '12px 26px', boxShadow: '0 4px 18px rgba(16,185,129,0.35)' }}
+            style={{ fontSize: '15px', padding: '12px 26px' }}
             onClick={handleDownloadZip}
             disabled={downloading}
           >
-            {downloading ? 'جاري تجهيز الحزمة... ⏳' : '📥 تحميل إضافة المتصفح جاهزة (ZIP)'}
+            {downloading ? 'جارٍ تجهيز الحزمة... ⏳' : '📥 تحميل إضافة المتصفح (ZIP)'}
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onNavigateHome}
-          >
+          <button type="button" className="btn btn-ghost" onClick={onNavigateHome}>
             ← العودة للرئيسية
           </button>
         </div>
       </section>
 
-      {/* Backend Connectivity Status Card */}
-      <div className="card" style={{ padding: '20px', marginBottom: '24px', border: '1px solid var(--brd)' }}>
+      <div className="card" style={{ padding: '20px', marginBottom: '24px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{
-                width: '10px',
-                height: '10px',
-                borderRadius: '50%',
-                background: backendStatus === 'online' ? '#10B981' : (backendStatus === 'checking' ? '#EAB308' : '#EF4444'),
-                boxShadow: backendStatus === 'online' ? '0 0 10px #10B981' : 'none'
-              }} />
-              <h2 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--heading)' }}>
-                حالة الاتصال بخادم Backend: {backendStatus === 'online' ? 'متصل وجاهز ✓' : (backendStatus === 'checking' ? 'جاري الفحص...' : 'يعمل محلياً (غير متصل حالياً)')}
+              <span
+                style={{
+                  width: '10px',
+                  height: '10px',
+                  borderRadius: '50%',
+                  background:
+                    backendStatus === 'online'
+                      ? '#10B981'
+                      : backendStatus === 'checking'
+                      ? '#EAB308'
+                      : '#EF4444',
+                }}
+              />
+              <h2 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--heading)', margin: 0 }}>
+                حالة اتصال واجهة الإضافة بالخادم:{' '}
+                {backendStatus === 'online'
+                  ? 'متصل وجاهز'
+                  : backendStatus === 'checking'
+                  ? 'جارٍ الفحص...'
+                  : 'غير متصل حالياً'}
               </h2>
             </div>
-            <p style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '4px' }}>
-              مسارات REST API مفعلة على: <code style={{ color: 'var(--accent)', background: 'var(--ibg)', padding: '2px 6px', borderRadius: '4px' }}>/api/extension/*</code>
+            <p style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '4px', marginBottom: 0 }}>
+              عنوان الربط المقترح في إعدادات الإضافة:{' '}
+              <code dir="ltr" style={{ color: 'var(--accent)', background: 'var(--ibg)', padding: '2px 6px', borderRadius: '4px' }}>
+                {apiBaseUrl}
+              </code>
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={checkBackendHealth}
-          >
+          <button type="button" className="btn btn-sm btn-ghost" onClick={checkBackendHealth}>
             🔄 إعادة فحص الخادم
           </button>
         </div>
       </div>
 
-      {/* Feature Highlight Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px', marginBottom: '32px' }}>
         <div className="card" style={{ padding: '22px' }}>
           <div style={{ fontSize: '32px', marginBottom: '10px' }}>⚡</div>
           <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', marginBottom: '8px' }}>التعبئة التلقائية (Autofill)</h3>
           <p style={{ fontSize: '13px', color: 'var(--text)', lineHeight: '1.6' }}>
-            تكتشف الإضافة حقول كلمات المرور <code style={{ color: 'var(--accent)' }}>&lt;input type="password"&gt;</code> على أي صفحة ويب وتضع أيقونة أنيقة داخل الحقل للضغط عليها وتعبئة الحساب فورياً.
+            تكتشف الإضافة حقول كلمات المرور <code>&lt;input type="password"&gt;</code> وتعرض بياناتك المطابقة فقط بطريقة آمنة داخل الصفحة.
           </p>
         </div>
 
@@ -247,25 +264,24 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
           <div style={{ fontSize: '32px', marginBottom: '10px' }}>💾</div>
           <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', marginBottom: '8px' }}>الحفظ التلقائي (Auto-Save)</h3>
           <p style={{ fontSize: '13px', color: 'var(--text)', lineHeight: '1.6' }}>
-            عند تسجيلك الدخول في أي موقع جديد، تعترض الإضافة الإرسال وتظهر شريطاً علوياً يسألك: هل ترغب في حفظ كلمة المرور في خزنتك المشفرة؟
+            عند تسجيل الدخول في أي موقع جديد، تعرض الإضافة شريطاً يتيح لك حفظ كلمة المرور مباشرة في خزنتك المشفرة على الخادم.
           </p>
         </div>
 
         <div className="card" style={{ padding: '22px' }}>
           <div style={{ fontSize: '32px', marginBottom: '10px' }}>🛡️</div>
-          <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', marginBottom: '8px' }}>تشفير Fernet متماثل</h3>
+          <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--heading)', marginBottom: '8px' }}>رموز دخول قابلة للإلغاء</h3>
           <p style={{ fontSize: '13px', color: 'var(--text)', lineHeight: '1.6' }}>
-            كافة كلمات المرور المرسلة إلى خادم Flask يتم تشفيرها باستخدام مفتاح تشفير متماثل عالي الأمان وحفظها في قاعدة SQLite المشفرة.
+            تستخدم الإضافة رمز Bearer مؤقتاً ينتهي تلقائياً ويُلغى فوراً عند تغيير كلمة المرور الرئيسية أو تسجيل الخروج.
           </p>
         </div>
       </div>
 
-      {/* Step by Step Installation Guide */}
       <section className="card" style={{ padding: '26px', marginBottom: '32px' }}>
         <div style={{ borderBottom: '2px solid var(--brd)', paddingBottom: '12px', marginBottom: '20px' }}>
           <span className="badge">دليل الإعداد السريع</span>
           <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--heading)', marginTop: '6px' }}>
-            🚀 كيفية تثبيت الإضافة في متصفحك (Chrome / Edge / Brave / Opera)
+            🚀 كيفية تثبيت الإضافة في متصفحك (Chrome / Edge / Brave)
           </h2>
         </div>
 
@@ -274,67 +290,99 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
             <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--accent)', marginBottom: '6px' }}>01</div>
             <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>تحميل وفك الضغط</h4>
             <p style={{ fontSize: '12px', color: 'var(--text)', lineHeight: '1.6' }}>
-              اضغط على زر "تحميل إضافة المتصفح (ZIP)" بالأعلى، ثم قم بفك ضغط الملف في أي مجلد على جهازك.
+              اضغط على زر تحميل ملف ZIP بالأعلى ثم فك الضغط في مجلد ثابت على جهازك.
             </p>
           </div>
-
           <div style={{ background: 'var(--ibg)', border: '1px solid var(--ibr)', borderRadius: '10px', padding: '18px' }}>
             <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--accent)', marginBottom: '6px' }}>02</div>
             <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>فتح صفحة الإضافات</h4>
             <p style={{ fontSize: '12px', color: 'var(--text)', lineHeight: '1.6' }}>
-              اكتب في شريط عنوان متصفحك: <code style={{ color: 'var(--accent)' }} dir="ltr">chrome://extensions</code> أو <code style={{ color: 'var(--accent)' }} dir="ltr">edge://extensions</code>.
+              انتقل إلى <code dir="ltr">chrome://extensions</code> أو <code dir="ltr">edge://extensions</code>.
             </p>
           </div>
-
           <div style={{ background: 'var(--ibg)', border: '1px solid var(--ibr)', borderRadius: '10px', padding: '18px' }}>
             <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--accent)', marginBottom: '6px' }}>03</div>
-            <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>وضع المطوّر (Developer)</h4>
+            <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>تفعيل وضع المطوّر</h4>
             <p style={{ fontSize: '12px', color: 'var(--text)', lineHeight: '1.6' }}>
-              قم بتفعيل المفتاح "وضع مطوّر البرامج" (Developer mode) في الزاوية العلوية اليمنى من الصفحة.
+              فعّل خيار Developer Mode ثم اضغط Load Unpacked واختر مجلد الإضافة.
             </p>
           </div>
-
           <div style={{ background: 'var(--ibg)', border: '1px solid var(--ibr)', borderRadius: '10px', padding: '18px' }}>
             <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--accent)', marginBottom: '6px' }}>04</div>
-            <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>تحميل إضافة مفكوكة</h4>
+            <h4 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--heading)', marginBottom: '6px' }}>ربط عنوان الخادم</h4>
             <p style={{ fontSize: '12px', color: 'var(--text)', lineHeight: '1.6' }}>
-              اضغط على زر "تحميل إضافة مفكوكة" (Load unpacked) واختر المجلد المستخرج، وستعمل الإضافة فورياً!
+              افتح إعدادات الإضافة وضع رابط خادمك عبر HTTPS للإنتاج أو رابط التطوير المحلي.
             </p>
           </div>
         </div>
       </section>
 
-      {/* Interactive Sandbox: Test Autofill & Auto-Save Right Here! */}
-      <section className="card" style={{ padding: '26px', border: '1px solid var(--accent)', background: 'linear-gradient(180deg, #162838 0%, #101F2C 100%)' }}>
+      <section className="card" style={{ padding: '26px', border: '1px solid var(--accent)' }}>
         <div style={{ marginBottom: '18px' }}>
-          <span className="badge" style={{ background: 'rgba(56,189,248,0.2)', color: 'var(--accent)' }}>مختبر المحاكاة التفاعلي</span>
+          <span className="badge" style={{ background: 'rgba(56,189,248,0.2)', color: 'var(--accent)' }}>
+            مختبر المحاكاة التفاعلي
+          </span>
           <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--heading)', marginTop: '6px' }}>
-            🧪 جرّب التعبئة التلقائية والحفظ التلقائي مباشرة الآن!
+            🧪 جرّب التعبئة التلقائية والحفظ التلقائي
           </h2>
           <p style={{ fontSize: '13px', color: 'var(--text)', marginTop: '4px' }}>
-            هذا النموذج يحاكي أي صفحة تسجيل دخول خارجية لتختبر كيف تكتشف الإضافة الحقول وتعبئتها وتحفظها في الخادم.
+            يحاكي هذا النموذج صفحة تسجيل دخول خارجية لتجربة اكتشاف الحقول وتدفق الحفظ.
           </p>
         </div>
 
-        {savedSuccessMsg && (
-          <div style={{ background: '#064E3B', color: '#A7F3D0', padding: '12px 16px', borderRadius: '8px', marginBottom: '16px', fontWeight: 700, fontSize: '13px' }}>
-            {savedSuccessMsg}
+        {sandboxNotice && (
+          <div
+            className={`alert ${
+              sandboxNotice.type === 'success'
+                ? 'alert-success'
+                : sandboxNotice.type === 'error'
+                ? 'alert-error'
+                : 'alert-info'
+            }`}
+            style={{ marginBottom: '16px' }}
+          >
+            {sandboxNotice.text}
           </div>
         )}
 
-        {/* Simulated External Form */}
-        <form onSubmit={handleSandboxSubmit} style={{ maxWidth: '500px', margin: '0 auto', background: '#0F1D28', padding: '22px', borderRadius: '12px', border: '1px solid #374D5E' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', paddingBottom: '10px', borderBottom: '1px solid #283C4C' }}>
+        <form
+          onSubmit={handleSandboxSubmit}
+          style={{
+            maxWidth: '500px',
+            margin: '0 auto',
+            background: 'var(--ibg)',
+            padding: '22px',
+            borderRadius: '12px',
+            border: '1px solid var(--ibr)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: '16px',
+              paddingBottom: '10px',
+              borderBottom: '1px solid var(--ibr)',
+            }}
+          >
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>الموقع المفترض:</span>
             <select
               value={sandboxSite}
-              onChange={(e) => setSandboxSite(e.target.value)}
-              style={{ background: '#152432', color: '#F1F5F9', border: '1px solid #374D5E', borderRadius: '6px', padding: '4px 8px', fontSize: '12px' }}
+              onChange={e => setSandboxSite(e.target.value)}
+              style={{
+                background: 'var(--card)',
+                color: 'var(--heading)',
+                border: '1px solid var(--ibr)',
+                borderRadius: '6px',
+                padding: '4px 8px',
+                fontSize: '12px',
+              }}
             >
               <option value="facebook.com">facebook.com</option>
               <option value="google.com">google.com</option>
               <option value="github.com">github.com</option>
-              <option value="twitter.com">x.com (Twitter)</option>
+              <option value="x.com">x.com</option>
               <option value="telegram.org">telegram.org</option>
             </select>
           </div>
@@ -344,64 +392,51 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
             <input
               type="text"
               value={sandboxUsername}
-              onChange={(e) => setSandboxUsername(e.target.value)}
+              onChange={e => setSandboxUsername(e.target.value)}
               placeholder="user@example.com"
               required
             />
           </div>
 
-          <div className="fg" style={{ position: 'relative' }}>
+          <div className="fg">
             <label>كلمة المرور (&lt;input type="password"&gt;)</label>
-            <div style={{ position: 'relative' }}>
+            <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 type="password"
                 value={sandboxPassword}
-                onChange={(e) => setSandboxPassword(e.target.value)}
+                onChange={e => setSandboxPassword(e.target.value)}
                 placeholder="أدخل كلمة المرور..."
-                style={{ paddingLeft: '40px' }}
+                autoComplete="new-password"
+                style={{ flex: 1 }}
                 required
               />
-              {/* Simulated in-input badge */}
               <button
                 type="button"
+                className="btn btn-sm btn-ghost"
                 title="تعبئة تلقائية من الخزنة"
-                style={{
-                  position: 'absolute',
-                  left: '8px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  background: '#152432',
-                  border: '1px solid #38BDF8',
-                  color: '#38BDF8',
-                  borderRadius: '6px',
-                  width: '26px',
-                  height: '26px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  fontSize: '12px'
-                }}
                 onClick={() => {
                   if (accounts.length > 0) {
                     handleSandboxAutofill(accounts[0]);
                   } else {
-                    alert('لا توجد حسابات مسجلة بعد في الخزنة لتعبئتها');
+                    setSandboxNotice({
+                      text: currentUser
+                        ? 'لا توجد حسابات محفوظة في خزنتك بعد.'
+                        : 'سجّل الدخول أولاً لتجربة التعبئة من خزنتك.',
+                      type: 'info',
+                    });
                   }
                 }}
               >
                 🔐
               </button>
             </div>
-            <small style={{ color: 'var(--muted)', fontSize: '11px', marginTop: '4px', display: 'block' }}>
-              💡 اضغط على رمز القفل 🔐 الصغير لتجربة ميزة التعبئة التلقائية.
-            </small>
           </div>
 
-          {/* Quick autofill pills from user vault */}
-          {accounts.length > 0 && (
-            <div style={{ margin: '14px 0', padding: '10px', background: '#152432', borderRadius: '8px' }}>
-              <div style={{ fontSize: '11px', color: 'var(--muted)', marginBottom: '6px' }}>حساباتك المحفوظة للتعبئة السريعة:</div>
+          {currentUser && accounts.length > 0 && (
+            <div style={{ margin: '12px 0', padding: '10px', background: 'var(--card)', borderRadius: '8px' }}>
+              <div style={{ fontSize: '11px', color: 'var(--muted)', marginBottom: '6px' }}>
+                حساباتك المحفوظة للتعبئة السريعة:
+              </div>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 {accounts.slice(0, 3).map(acc => (
                   <button
@@ -411,38 +446,33 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
                     style={{ fontSize: '11px', padding: '4px 8px' }}
                     onClick={() => handleSandboxAutofill(acc)}
                   >
-                    ⚡ {acc.appName || 'حساب'}
+                    ⚡ {acc.appName || acc.email || 'حساب'}
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          <button
-            type="submit"
-            className="btn btn-primary btn-block"
-            style={{ marginTop: '12px' }}
-          >
-            تسجيل الدخول وإرسال النموذج (لاختبار الحفظ التلقائي) 🚀
+          <button type="submit" className="btn btn-primary btn-block" style={{ marginTop: '12px' }}>
+            إرسال النموذج (اختبار الحفظ التلقائي)
           </button>
         </form>
 
-        {/* Simulated Auto-Save Prompt Banner */}
         {showSandboxBanner && (
-          <div style={{
-            marginTop: '20px',
-            background: '#152432',
-            border: '2px solid #38BDF8',
-            borderRadius: '12px',
-            padding: '18px',
-            maxWidth: '500px',
-            margin: '20px auto 0',
-            boxShadow: '0 12px 30px rgba(0,0,0,0.5)',
-            animation: 'fadeIn 0.2s ease'
-          }}>
+          <div
+            style={{
+              marginTop: '20px',
+              background: 'var(--card)',
+              border: '2px solid var(--accent)',
+              borderRadius: '12px',
+              padding: '18px',
+              maxWidth: '500px',
+              margin: '20px auto 0',
+            }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <div style={{ fontWeight: 800, color: '#38BDF8', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px' }}>
-                🛡️ مدير الحسابات الشامل (إضافة المتصفح)
+              <div style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '14px' }}>
+                🛡️ مدير الحسابات الشامل (محاكاة شريط الإضافة)
               </div>
               <button
                 type="button"
@@ -453,26 +483,18 @@ export const ExtensionView: React.FC<ExtensionViewProps> = ({ currentUser, onNav
               </button>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--heading)', marginBottom: '10px' }}>
-              هل ترغب في حفظ بيانات تسجيل الدخول لموقع <strong>{sandboxSite}</strong> في خادم مدير الحسابات؟
+              هل ترغب في حفظ بيانات موقع <strong>{sandboxSite}</strong>؟
             </p>
-            <div style={{ background: '#0B141C', padding: '8px 12px', borderRadius: '6px', fontSize: '12px', marginBottom: '14px', fontFamily: 'monospace' }}>
-              <div>المستخدم: {sandboxUsername || 'user'}</div>
+            <div style={{ background: 'var(--ibg)', padding: '8px 12px', borderRadius: '6px', fontSize: '12px', marginBottom: '14px', fontFamily: 'monospace' }}>
+              <div>المستخدم: {sandboxUsername}</div>
               <div>كلمة المرور: ••••••••••••</div>
             </div>
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setShowSandboxBanner(false)}
-              >
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setShowSandboxBanner(false)}>
                 تجاهل
               </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={handleConfirmSaveToVault}
-              >
-                حفظ في الخزنة 💾
+              <button type="button" className="btn btn-sm btn-primary" onClick={handleConfirmSaveToVault}>
+                {currentUser ? 'حفظ فعلي في الخزنة 💾' : 'إنهاء المحاكاة'}
               </button>
             </div>
           </div>

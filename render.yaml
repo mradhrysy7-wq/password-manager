@@ -1,10 +1,27 @@
 services:
   - type: web
     name: password-manager
-    runtime: static
-    buildCommand: npm install && npm run build
-    staticPublishPath: ./dist
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
+    runtime: python
+    plan: free
+    buildCommand: npm install && npm run build && pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: SITE_URL
+        value: https://password-manager-g47g.onrender.com
+      - key: ALLOWED_ORIGINS
+        value: https://password-manager-g47g.onrender.com
+      - key: CONTACT_EMAIL
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ENABLE_FORMSUBMIT_RELAY
+        value: "false"

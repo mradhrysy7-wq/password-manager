@@ -75,8 +75,9 @@
     small {
       display: block;
       font-size: 11px;
-      color: #64748B;
-      margin-top: 5px;
+      color: #94A3B8;
+      margin-top: 6px;
+      line-height: 1.5;
     }
     .toggles {
       margin: 20px 0;
@@ -123,6 +124,11 @@
       color: #A7F3D0;
       border: 1px solid #10B981;
     }
+    .status-warn {
+      background: #451A03;
+      color: #FDE68A;
+      border: 1px solid #D97706;
+    }
   </style>
 </head>
 <body>
@@ -132,9 +138,12 @@
       <p class="sub">تخصيص اتصال الإضافة مع خادم Flask والتحكم في سلوك التعبئة التلقائية والحفظ التلقائي.</p>
 
       <div class="form-group">
-        <label>عنوان خادم Backend (Flask Server URL):</label>
-        <input type="url" id="optServerUrl" placeholder="http://localhost:5000" dir="ltr">
-        <small>إذا كان خادمك يعمل محلياً، استخدم http://localhost:5000 أو عنوان السيرفر السحابي.</small>
+        <label for="optServerUrl">عنوان خادم Backend (Flask Server URL):</label>
+        <input type="url" id="optServerUrl" placeholder="https://password-manager-g47g.onrender.com" dir="ltr">
+        <small>
+          يُنصح بشدة باستخدام <strong>HTTPS</strong> في بيئة الإنتاج (مثال: <code>https://password-manager-g47g.onrender.com</code>) لحماية بيانات الاعتماد أثناء النقل.
+          يُستخدم <code>http://localhost:5000</code> للتطوير المحلي فقط.
+        </small>
       </div>
 
       <div class="toggles">

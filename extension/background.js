@@ -3,7 +3,7 @@
  * Manages API communication with Flask backend, token storage, and tab messaging
  */
 
-const DEFAULT_SERVER_URL = 'http://localhost:5000';
+const DEFAULT_SERVER_URL = 'https://password-manager-g47g.onrender.com';
 
 // Initialize default settings on install
 chrome.runtime.onInstalled.addListener(async () => {
@@ -190,6 +190,30 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           sendResponse({ success: true, accounts: data.accounts || [] });
         } else {
           sendResponse({ success: false, error: 'تعذر جلب الحسابات' });
+        }
+        return;
+      }
+
+      // 6b. Reveal single account password on demand (avoids bulk plaintext exposure)
+      if (action === 'REVEAL_ACCOUNT_PASSWORD') {
+        if (!config.token) {
+          sendResponse({ success: false, notLoggedIn: true, error: 'يرجى تسجيل الدخول أولاً' });
+          return;
+        }
+        const resp = await fetch(`${config.serverUrl}/api/accounts/${encodeURIComponent(request.id)}/reveal`, {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${config.token}` }
+        });
+        if (resp.status === 401) {
+          await chrome.storage.local.remove(['authToken', 'authUser']);
+          sendResponse({ success: false, notLoggedIn: true, error: 'انتهت صلاحية الجلسة' });
+          return;
+        }
+        const data = await resp.json();
+        if (resp.ok && data.success) {
+          sendResponse({ success: true, password: data.password || '' });
+        } else {
+          sendResponse({ success: false, error: data.error || 'تعذر جلب كلمة المرور' });
         }
         return;
       }

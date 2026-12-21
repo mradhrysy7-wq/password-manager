@@ -1,7 +1,18 @@
 import React from 'react';
+import {
+  ArrowLeft,
+  EyeOff,
+  Globe,
+  Lock,
+  Mail,
+  Puzzle,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
 import { User, ViewState, AppAccount } from '../types';
 import { ARTICLES } from '../data/articles';
 import { AdUnit } from '../components/AdUnit';
+import { PasswordGeneratorUtility } from '../components/PasswordGeneratorUtility';
 
 interface HomeViewProps {
   currentUser: User | null;
@@ -16,77 +27,110 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const recentArticles = ARTICLES.slice(0, 3);
 
-  // If logged in
+  // Logged-in dashboard: strictly NO AdUnit components inside authenticated vault area
   if (currentUser) {
-    const appCount = accounts.filter(a => a.userId === currentUser.id && a.accountType === 'تطبيق').length;
-    const emailCount = accounts.filter(a => a.userId === currentUser.id && a.accountType === 'بريد').length;
-    const siteCount = accounts.filter(a => a.userId === currentUser.id && a.accountType === 'موقع').length;
+    const appCount = accounts.filter(a => a.accountType === 'تطبيق').length;
+    const emailCount = accounts.filter(a => a.accountType === 'بريد').length;
+    const siteCount = accounts.filter(a => a.accountType === 'موقع').length;
 
     return (
       <main className="wrap">
         <header style={{ marginBottom: '24px' }}>
-          <h1 style={{ fontSize: '24px', color: 'var(--heading)', fontWeight: 800 }}>
-            مرحباً، {currentUser.username} 👋
+          <h1 style={{ fontSize: '24px', color: 'var(--heading)', fontWeight: 700, marginBottom: '4px' }}>
+            مرحباً، {currentUser.username}
           </h1>
           <p style={{ fontSize: '14px', color: 'var(--muted)' }}>
-            اختر قسماً لإدارة حساباتك وكلمات مرورك المشفرة
+            اختر قسماً لإدارة حساباتك وكلمات مرورك المشفرة على الخادم.
           </p>
         </header>
 
-        <div className="feat-grid" style={{ marginBottom: '32px' }}>
-          <div
-            className="feat-card"
+        <div className="feat-grid-3" style={{ marginBottom: '24px' }}>
+          <button
+            type="button"
+            className="feat-card feat-card-interactive"
             onClick={() => onNavigate({ view: 'category', category: 'تطبيق' })}
           >
-            <div className="feat-icon">📱</div>
+            <span className="feat-icon-wrap">
+              <Smartphone size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
             <h3>التطبيقات والمنصات</h3>
-            <p>إدارة حسابات التطبيقات والخدمات ({appCount} حساب)</p>
-          </div>
+            <p className="feat-count">إدارة حسابات التطبيقات · {appCount} حساب</p>
+          </button>
 
-          <div
-            className="feat-card"
+          <button
+            type="button"
+            className="feat-card feat-card-interactive"
             onClick={() => onNavigate({ view: 'category', category: 'بريد' })}
           >
-            <div className="feat-icon">📧</div>
+            <span className="feat-icon-wrap">
+              <Mail size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
             <h3>البريد الإلكتروني</h3>
-            <p>إدارة جميع حسابات البريد الإلكتروني ({emailCount} حساب)</p>
-          </div>
+            <p className="feat-count">إدارة جميع حسابات البريد · {emailCount} حساب</p>
+          </button>
 
-          <div
-            className="feat-card"
+          <button
+            type="button"
+            className="feat-card feat-card-interactive"
             onClick={() => onNavigate({ view: 'category', category: 'موقع' })}
           >
-            <div className="feat-icon">🌐</div>
+            <span className="feat-icon-wrap">
+              <Globe size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
             <h3>المواقع الإلكترونية</h3>
-            <p>إدارة حسابات المواقع والروابط ({siteCount} حساب)</p>
-          </div>
+            <p className="feat-count">إدارة حسابات المواقع والروابط · {siteCount} حساب</p>
+          </button>
         </div>
 
-        <section>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-            <h2 style={{ fontSize: '18px', color: 'var(--heading)', fontWeight: 700 }}>
-              📖 آخر مقالات الأمن الرقمي
-            </h2>
+        <div className="dashboard-strip">
+          <div className="dashboard-strip-info">
+            <span className="feat-icon-wrap" style={{ marginTop: '2px' }}>
+              <Puzzle size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <div>
+              <h2>إضافة المتصفح</h2>
+              <p>اكتشاف حقول تسجيل الدخول وتعبئة وحفظ كلمات المرور تلقائياً مع ربط مشفر بالخادم.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onNavigate({ view: 'extension' })}
+          >
+            إعداد الإضافة
+          </button>
+        </div>
+
+        <section className="section-block">
+          <div className="section-header">
+            <h2>آخر مقالات الأمن الرقمي</h2>
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="section-header-link"
               onClick={() => onNavigate({ view: 'blog' })}
             >
-              عرض جميع المقالات
+              <span>عرض جميع المقالات</span>
+              <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
           <div className="blog-grid">
             {recentArticles.map(art => (
-              <div
+              <button
                 key={art.slug}
+                type="button"
                 className="blog-card"
                 onClick={() => onNavigate({ view: 'article', slug: art.slug })}
               >
-                <div className="blog-cat">{art.cat}</div>
+                <div className="blog-cat">
+                  {art.cat} · {art.readTime}
+                </div>
                 <h2>{art.title}</h2>
                 <p>{art.desc}</p>
-                <span className="blog-link">اقرأ المقال ◀</span>
-              </div>
+                <span className="blog-link">
+                  <span>اقرأ المقال</span>
+                  <ArrowLeft size={13} strokeWidth={1.75} aria-hidden="true" />
+                </span>
+              </button>
             ))}
           </div>
         </section>
@@ -94,197 +138,136 @@ export const HomeView: React.FC<HomeViewProps> = ({
     );
   }
 
-  // If guest (logged out)
+  // Public guest homepage: merged hero + flat standalone generator matching reference
   return (
-    <main>
-      {/* Hero */}
-      <section className="hero">
-        <span className="badge">إدارة حساباتك في مكان واحد</span>
-        <h1>كلمات مرورك، تحت سيطرتك الكاملة</h1>
-        <p>
-          نظّم بيانات حساباتك في مكان واحد، مع تشفير كلمات المرور المخزنة وإمكانية استعادتها عند الحاجة.
-        </p>
-      </section>
-
-      <div className="wrap" style={{ paddingTop: 0 }}>
-        <AdUnit slot="top" />
-
-        {/* Welcome */}
-        <section className="card welcome-panel" aria-labelledby="intro-title">
-          <span className="badge">مرحباً بك</span>
-          <h2 id="intro-title">👋 أهلاً بك في مدير الحسابات الشامل</h2>
+    <main className="wrap">
+      <section className="home-top-grid" aria-label="الواجهة الرئيسية">
+        <div className="hero-unified">
+          <h1>كلمات مرورك، تحت سيطرتك الكاملة</h1>
           <p>
-            هذا الموقع يساعدك على تنظيم بيانات حساباتك المختلفة في مكان واحد، مثل حسابات التطبيقات والبريد الإلكتروني والمواقع. تعرّف على طريقة الاستخدام، ثم اقرأ أحدث مقالاتنا من هنا.
+            منصة عربية موحّدة لتنظيم بيانات حساباتك وتشفير كلمات المرور على الخادم بخوارزمية Fernet، مع جلسات محمية وإضافة متصفح للتعبئة والحفظ التلقائي.
           </p>
-        </section>
-
-        {/* Articles */}
-        <section className="blog-section" aria-labelledby="blog-title">
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '12px',
-              flexWrap: 'wrap',
-              marginBottom: '18px',
-            }}
-          >
-            <h2 id="blog-title" style={{ fontSize: '20px', color: 'var(--heading)', fontWeight: 800 }}>
-              ✍️ مقالات الأمن الرقمي
-            </h2>
+          <div className="hero-actions">
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onNavigate({ view: 'blog' })}
+              className="btn btn-primary"
+              onClick={() => onNavigate({ view: 'auth', initialTab: 'register' })}
             >
-              اقرأ جميع المقالات
+              إنشاء حساب جديد
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => onNavigate({ view: 'extension' })}
+            >
+              <Puzzle size={15} strokeWidth={1.7} aria-hidden="true" />
+              <span>إضافة المتصفح</span>
             </button>
           </div>
-          <div className="blog-grid">
-            {recentArticles.map(art => (
-              <div
-                key={art.slug}
-                className="blog-card"
-                onClick={() => onNavigate({ view: 'article', slug: art.slug })}
-              >
-                <div className="blog-cat">{art.cat}</div>
-                <h2>{art.title}</h2>
-                <p>{art.desc}</p>
-                <div className="blog-meta">🕐 {art.readTime} · {art.date}</div>
-                <span className="blog-link">اقرأ المقال ◀</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Guide grid */}
-        <div className="guide-grid">
-          <section className="card" aria-labelledby="how-title">
-            <h2 id="how-title" className="card-title">📖 طريقة استخدام الموقع</h2>
-            <ol className="guide-list">
-              <li>اضغط «دخول / تسجيل» من الشريط العلوي.</li>
-              <li>أنشئ حساباً باسم مستخدم وكلمة مرور، أو سجّل الدخول بحسابك الحالي.</li>
-              <li>اختر القسم المناسب وأضف بيانات الحساب الذي تريد تنظيمه.</li>
-              <li>ارجع إلى حساباتك لإدارتها أو تعديلها أو حذفها.</li>
-            </ol>
-          </section>
-
-          <section className="card" aria-labelledby="privacy-info-title">
-            <h2 id="privacy-info-title" className="card-title">🛡️ الأمان والخصوصية</h2>
-            <div className="privacy-note">
-              <p>
-                يشفّر الموقع كلمات المرور المحفوظة باستخدام خوارزمية تشفير متقدمة. تسجيل الحساب والدخول يعتمدان على اسم المستخدم وكلمة المرور فقط، ولا يُطلب بريد إلكتروني للحساب.
-              </p>
-              <p>
-                استخدم كلمة مرور قوية وفريدة، واحمِ جهازك وبيانات دخولك.
-              </p>
-              <div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ view: 'privacy' })}
-                  style={{ color: '#60a5fa', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                >
-                  سياسة الخصوصية
-                </button>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ view: 'terms' })}
-                  style={{ color: '#60a5fa', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                >
-                  شروط الاستخدام
-                </button>
-              </div>
-            </div>
-          </section>
         </div>
 
-        {/* Features */}
-        <section aria-labelledby="feat-title" style={{ marginBottom: '48px' }}>
-          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-            <span className="badge">المميزات</span>
-            <h2 id="feat-title" style={{ fontSize: '22px', color: 'var(--heading)', fontWeight: 800, marginTop: '8px' }}>
-              لماذا مدير الحسابات الشامل؟
-            </h2>
-          </div>
-          <div className="feat-grid">
-            <div className="feat-card">
-              <div className="feat-icon">🔒</div>
-              <h3>تشفير قوي</h3>
-              <p>جميع كلمات مرورك مشفرة بخوارزمية AES المتقدمة.</p>
-            </div>
-            <div className="feat-card">
-              <div className="feat-icon">👤</div>
-              <h3>دخول مباشر</h3>
-              <p>أنشئ حسابك وسجّل الدخول باسم مستخدم وكلمة مرور.</p>
-            </div>
-            <div className="feat-card">
-              <div className="feat-icon">📱</div>
-              <h3>متوافق الجوال</h3>
-              <p>تصميم متجاوب يعمل بسلاسة على أي جهاز.</p>
-            </div>
-            <div className="feat-card">
-              <div className="feat-icon">🛡️</div>
-              <h3>خصوصية تامة</h3>
-              <p>لا تتبع، لا بيع بيانات، لا إعلانات مخصصة من طرفنا.</p>
-            </div>
-            <div className="feat-card">
-              <div className="feat-icon">⚡</div>
-              <h3>سريع وبسيط</h3>
-              <p>إضافة وإدارة حساباتك في ثوانٍ بواجهة سهلة.</p>
-            </div>
-            <div className="feat-card">
-              <div className="feat-icon">☁️</div>
-              <h3>سحابي آمن</h3>
-              <p>وصول لحساباتك من أي مكان وأي وقت.</p>
-            </div>
-          </div>
-        </section>
+        <aside className="generator-panel" aria-labelledby="generator-title">
+          <div className="generator-panel-kicker">أداة فورية</div>
+          <h2 id="generator-title" className="generator-panel-title">
+            مولّد كلمات المرور المستقل
+          </h2>
+          <PasswordGeneratorUtility embedded onApplyPassword={() => {}} />
+          <p className="gen-note">
+            يتم التوليد محلياً داخل متصفحك عبر Web Crypto API دون إرسال أي كلمة مرور إلى الخادم.
+          </p>
+          <AdUnit slot="generator-bottom" />
+        </aside>
+      </section>
 
-        <AdUnit slot="mid" />
-
-        {/* FAQ */}
-        <section className="card" aria-labelledby="faq-title">
-          <h2 id="faq-title" className="card-title">❓ الأسئلة الشائعة</h2>
-          <div style={{ display: 'grid', gap: '18px' }}>
-            <div>
-              <h3 style={{ color: 'var(--heading)', fontSize: '15px', marginBottom: '6px' }}>
-                هل بياناتي آمنة تماماً؟
-              </h3>
-              <p style={{ fontSize: '14px', lineHeight: 1.8 }}>
-                نعم. كلمات المرور مشفرة بخوارزمية متقدمة قبل التخزين، ولا يمكن لأحد قراءتها بدون فك التشفير المصرح به.
-              </p>
-            </div>
-            <div>
-              <h3 style={{ color: 'var(--heading)', fontSize: '15px', marginBottom: '6px' }}>
-                هل الخدمة مجانية؟
-              </h3>
-              <p style={{ fontSize: '14px', lineHeight: 1.8 }}>
-                نعم، الخدمة الأساسية مجانية بالكامل دون أي رسوم مخفية.
-              </p>
-            </div>
-            <div>
-              <h3 style={{ color: 'var(--heading)', fontSize: '15px', marginBottom: '6px' }}>
-                ماذا لو نسيت كلمة المرور؟
-              </h3>
-              <p style={{ fontSize: '14px', lineHeight: 1.8 }}>
-                إذا كنت مسجلاً للدخول، يمكنك تغييرها من صفحة الإعدادات؛ واحرص على تذكر كلمة مرورك الرئيسية لضمان الوصول لحساباتك.
-              </p>
-            </div>
-            <div>
-              <h3 style={{ color: 'var(--heading)', fontSize: '15px', marginBottom: '6px' }}>
-                هل يدعم الأجهزة المحمولة؟
-              </h3>
-              <p style={{ fontSize: '14px', lineHeight: 1.8 }}>
-                نعم، الموقع متجاوب بالكامل ويعمل على الهاتف والحاسوب والتابلت.
-              </p>
-            </div>
+      <section className="section-block" aria-labelledby="feat-title">
+        <div className="section-header">
+          <h2 id="feat-title">لماذا مدير الحسابات الشامل؟</h2>
+        </div>
+        <div className="feat-grid">
+          <div className="feat-card">
+            <span className="feat-icon-wrap">
+              <Lock size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <h3>تشفير خادمي قوي</h3>
+            <p>تشفير Fernet بمفتاح محفوظ في متغيرات البيئة فقط.</p>
           </div>
-        </section>
+          <div className="feat-card">
+            <span className="feat-icon-wrap">
+              <Puzzle size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <h3>إضافة المتصفح</h3>
+            <p>تعبئة وحفظ تلقائي لكلمات المرور مع رموز دخول منتهية الصلاحية.</p>
+          </div>
+          <div className="feat-card">
+            <span className="feat-icon-wrap">
+              <ShieldCheck size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <h3>عزل تام للصلاحيات</h3>
+            <p>كل مستخدم يصل لبياناته فقط، ولا يرى المشرف كلمات مرور المستخدمين.</p>
+          </div>
+          <div className="feat-card">
+            <span className="feat-icon-wrap">
+              <EyeOff size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <h3>خزنة خالية من الإعلانات</h3>
+            <p>جميع صفحات الدخول والخزنة والإعدادات والإدارة معزولة تماماً عن الإعلانات.</p>
+          </div>
+        </div>
+      </section>
 
-        <AdUnit slot="bottom" />
-      </div>
+      <section className="section-block" aria-labelledby="blog-title">
+        <div className="section-header">
+          <h2 id="blog-title">مقالات الأمن الرقمي</h2>
+          <button
+            type="button"
+            className="section-header-link"
+            onClick={() => onNavigate({ view: 'blog' })}
+          >
+            <span>اقرأ جميع المقالات</span>
+            <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="blog-grid">
+          {recentArticles.map(art => (
+            <button
+              key={art.slug}
+              type="button"
+              className="blog-card"
+              onClick={() => onNavigate({ view: 'article', slug: art.slug })}
+            >
+              <div className="blog-cat">
+                {art.cat} · {art.readTime} · {art.date}
+              </div>
+              <h2>{art.title}</h2>
+              <p>{art.desc}</p>
+              <span className="blog-link">
+                <span>اقرأ المقال</span>
+                <ArrowLeft size={13} strokeWidth={1.75} aria-hidden="true" />
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="faq-title">
+        <h2 id="faq-title" className="card-title">
+          الأسئلة الشائعة
+        </h2>
+        <div className="faq-list">
+          <div className="faq-item">
+            <h3>هل بياناتي آمنة ومفصولة عن المستخدمين الآخرين؟</h3>
+            <p>
+              نعم. كل استعلام في الخادم يتحقق من هوية صاحب الجلسة ويربط السجلات بـ <code>user_id</code> الخاص به فقط، ولا يملك المشرف أي مسار لقراءة أو فك تشفير كلمات مرور المستخدمين.
+            </p>
+          </div>
+          <div className="faq-item">
+            <h3>كيف تتم إدارة كلمات المرور الرئيسية؟</h3>
+            <p>
+              تُجزَّأ كلمات المرور الرئيسية باستخدام تجزئة آمنة على الخادم مع ملح عشوائي لكل مستخدم، ولا تُخزَّن أبداً كنص مكشوف أو داخل المتصفح.
+            </p>
+          </div>
+        </div>
+      </section>
     </main>
   );
 };

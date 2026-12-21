@@ -1,141 +1,267 @@
 import React, { useState } from 'react';
-import { User, ViewState } from '../types';
+import { Puzzle, ShieldCheck } from 'lucide-react';
+import { AppAccount, User, ViewState } from '../types';
+import { calculatePasswordStrength, checkPasswordAge } from '../utils/crypto';
+import { cleanStrengthLabel, getStrengthAccent } from '../components/PasswordGeneratorUtility';
 
 interface SettingsViewProps {
   currentUser: User;
-  onUpdateUsername: (newUsername: string) => Promise<{ success: boolean; message: string }>;
-  onUpdatePassword: (newPassword: string) => Promise<{ success: boolean; message: string }>;
+  accounts: AppAccount[];
+  onUpdateEmail: (email: string) => Promise<boolean>;
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   onDeleteAccount: () => Promise<void>;
   onNavigate: (view: ViewState) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
-  onUpdateUsername,
-  onUpdatePassword,
+  accounts,
+  onUpdateEmail,
+  onChangePassword,
   onDeleteAccount,
   onNavigate,
 }) => {
-  const [newUsername, setNewUsername] = useState('');
+  const [email, setEmail] = useState(currentUser.email || '');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
-  const [loadingUser, setLoadingUser] = useState(false);
+  const [loadingEmail, setLoadingEmail] = useState(false);
   const [loadingPass, setLoadingPass] = useState(false);
+  const [passError, setPassError] = useState('');
 
-  const handleUsernameSubmit = async (e: React.FormEvent) => {
+  const strength = calculatePasswordStrength(newPassword);
+  const strengthLabel = cleanStrengthLabel(strength.label);
+  const strengthColor = getStrengthAccent(strength.score, strength.color);
+
+  const oldAccountsCount = accounts.filter(a =>
+    checkPasswordAge(a.passwordUpdatedAt || a.createdAt).isOlderThan6Months
+  ).length;
+  const remindersCount = accounts.filter(a => a.remind6Months).length;
+
+  const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUsername.trim()) return;
-    setLoadingUser(true);
-    const res = await onUpdateUsername(newUsername.trim());
-    setLoadingUser(false);
-    if (res.success) {
-      setNewUsername('');
-    }
+    setLoadingEmail(true);
+    await onUpdateEmail(email.trim());
+    setLoadingEmail(false);
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPassword) return;
+    setPassError('');
+    if (newPassword !== confirmPassword) {
+      setPassError('كلمة المرور الجديدة وتأكيدها غير متطابقين.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPassError('يجب أن تكون كلمة المرور الجديدة 8 أحرف على الأقل.');
+      return;
+    }
     setLoadingPass(true);
-    const res = await onUpdatePassword(newPassword);
+    const ok = await onChangePassword(currentPassword, newPassword);
     setLoadingPass(false);
-    if (res.success) {
+    if (ok) {
+      setCurrentPassword('');
       setNewPassword('');
+      setConfirmPassword('');
     }
   };
 
   return (
     <main className="wrap-narrow">
-      <nav className="breadcrumb">
+      <nav className="breadcrumb" aria-label="مسار التنقل">
         <button type="button" onClick={() => onNavigate({ view: 'home' })}>
           الرئيسية
-        </button>{' '}
-        › <span>الإعدادات</span>
+        </button>
+        <span aria-hidden="true">/</span>
+        <span>الإعدادات</span>
       </nav>
 
-      <div className="card">
-        <h2 className="card-title">👤 تغيير اسم المستخدم</h2>
-        <form onSubmit={handleUsernameSubmit} style={{ marginBottom: '28px' }}>
-          <div className="fg">
-            <label htmlFor="current-username">اسم المستخدم الحالي</label>
-            <input
-              id="current-username"
-              type="text"
-              value={currentUser.username}
-              disabled
-              style={{ opacity: 0.7 }}
-            />
+      <header style={{ marginBottom: '20px' }}>
+        <h1 style={{ fontSize: '24px', fontWeight: 700, color: 'var(--heading)', marginBottom: '4px' }}>
+          الإعدادات وأمان الحساب
+        </h1>
+        <p style={{ fontSize: '13px', color: 'var(--muted)' }}>
+          إدارة بياناتك الشخصية، كلمة المرور الرئيسية، وإعدادات إضافة المتصفح.
+        </p>
+      </header>
+
+      <section className="card" style={{ marginBottom: '20px' }}>
+        <h2 className="card-title">ملخص صحة الخزينة</h2>
+        <div className="stat-grid">
+          <div className="stat-card">
+            <div className="stat-card-label">إجمالي الحسابات</div>
+            <div className="stat-card-num">{accounts.length}</div>
           </div>
+          <div className="stat-card">
+            <div className="stat-card-label">تنبيه 6 أشهر</div>
+            <div className="stat-card-num">{remindersCount}</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-card-label">أقدم من 6 أشهر</div>
+            <div
+              className="stat-card-num"
+              style={{ color: oldAccountsCount > 0 ? '#D97706' : '#10B981' }}
+            >
+              {oldAccountsCount}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card" style={{ marginBottom: '20px' }}>
+        <h2 className="card-title">بيانات الحساب</h2>
+        <div className="fg">
+          <label htmlFor="settings-username">اسم المستخدم</label>
+          <input
+            id="settings-username"
+            type="text"
+            value={currentUser.username}
+            disabled
+            style={{ opacity: 0.7 }}
+          />
+        </div>
+        <form onSubmit={handleEmailSubmit}>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label htmlFor="settings-email">البريد الإلكتروني</label>
+            <div className="input-action-row">
+              <input
+                id="settings-email"
+                type="email"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                placeholder="name@example.com"
+              />
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={loadingEmail}
+              >
+                {loadingEmail ? 'جارٍ الحفظ...' : 'حفظ'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section className="card" style={{ marginBottom: '20px' }}>
+        <h2 className="card-title">تغيير كلمة المرور الرئيسية</h2>
+        <p style={{ fontSize: '13px', color: 'var(--muted)', marginBottom: '14px' }}>
+          تغيير كلمة المرور الرئيسية يلغي تلقائياً جميع رموز إضافة المتصفح السابقة.
+        </p>
+        {passError && (
+          <div className="alert alert-error" style={{ marginBottom: '14px' }}>
+            {passError}
+          </div>
+        )}
+        <form onSubmit={handlePasswordSubmit}>
           <div className="fg">
-            <label htmlFor="new-username">اسم المستخدم الجديد</label>
+            <label htmlFor="cur-pass">كلمة المرور الحالية</label>
             <input
-              id="new-username"
-              type="text"
-              value={newUsername}
-              onChange={e => setNewUsername(e.target.value)}
-              minLength={3}
-              maxLength={32}
-              placeholder="3 إلى 32 حرفاً وبدون مسافات"
-              autoComplete="username"
+              id="cur-pass"
+              type="password"
+              value={currentPassword}
+              onChange={e => setCurrentPassword(e.target.value)}
+              autoComplete="current-password"
               required
             />
           </div>
-          <button
-            type="submit"
-            className="btn btn-info btn-block"
-            disabled={loadingUser}
-          >
-            {loadingUser ? 'جارٍ التحديث...' : 'تحديث اسم المستخدم'}
-          </button>
-        </form>
-
-        <h2 className="card-title">🔒 تغيير كلمة المرور الرئيسية</h2>
-        <form onSubmit={handlePasswordSubmit}>
           <div className="fg">
-            <label htmlFor="np">كلمة المرور الجديدة</label>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '6px',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <label htmlFor="new-pass" style={{ margin: 0 }}>
+                كلمة المرور الجديدة (8 أحرف على الأقل)
+              </label>
+              {newPassword && (
+                <span className="ui-strength-label" style={{ color: strengthColor }}>
+                  <ShieldCheck size={13} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{strengthLabel}</span>
+                </span>
+              )}
+            </div>
             <input
-              id="np"
+              id="new-pass"
               type="password"
               value={newPassword}
               onChange={e => setNewPassword(e.target.value)}
-              placeholder="6 أحرف على الأقل"
-              minLength={6}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+            {newPassword && (
+              <div className="gen-strength-track" style={{ marginTop: '6px' }}>
+                <div
+                  className="gen-strength-fill"
+                  style={{ width: `${strength.percentage}%`, backgroundColor: strengthColor }}
+                />
+              </div>
+            )}
+          </div>
+          <div className="fg">
+            <label htmlFor="confirm-pass">تأكيد كلمة المرور الجديدة</label>
+            <input
+              id="confirm-pass"
+              type="password"
+              value={confirmPassword}
+              onChange={e => setConfirmPassword(e.target.value)}
+              minLength={8}
               autoComplete="new-password"
               required
             />
           </div>
-          <button
-            type="submit"
-            className="btn btn-primary btn-block"
-            disabled={loadingPass}
-          >
-            {loadingPass ? 'جارٍ التحديث...' : 'تحديث كلمة المرور'}
+          <button type="submit" className="btn btn-ghost btn-block" disabled={loadingPass}>
+            {loadingPass ? 'جارٍ التحديث...' : 'تحديث كلمة المرور الرئيسية'}
           </button>
         </form>
-      </div>
+      </section>
 
-      <div className="card" style={{ borderColor: 'var(--accent)', marginTop: '20px' }}>
-        <h2 className="card-title" style={{ color: 'var(--accent)' }}>
-          🧩 إضافة المتصفح (Browser Extension)
-        </h2>
-        <p style={{ fontSize: '13px', lineHeight: 1.8, marginBottom: '14px' }}>
-          اربط متصفحك (Chrome، Edge، Firefox) بمدير الحسابات الشامل لتفعيل التعبئة التلقائية والحفظ التلقائي لكلمات المرور أثناء تصفحك لكافة المواقع.
-        </p>
-        <button
-          type="button"
-          className="btn btn-primary btn-block"
-          onClick={() => onNavigate({ view: 'extension' })}
+      <section className="card" style={{ marginBottom: '20px' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            gap: '14px',
+            flexWrap: 'wrap',
+          }}
         >
-          فتح صفحة تحميل وإعداد الإضافة 🚀
-        </button>
-      </div>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', minWidth: 0, flex: '1 1 240px' }}>
+            <span className="feat-icon-wrap" style={{ marginTop: '2px' }}>
+              <Puzzle size={18} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+            <div>
+              <h2 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--heading)', marginBottom: '4px' }}>
+                إضافة المتصفح
+              </h2>
+              <p style={{ fontSize: '13px', color: 'var(--muted)', lineHeight: 1.6 }}>
+                اربط متصفحك بمدير الحسابات الشامل لتفعيل التعبئة التلقائية والحفظ التلقائي لكلمات المرور.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onNavigate({ view: 'extension' })}
+          >
+            فتح صفحة الإضافة
+          </button>
+        </div>
+      </section>
 
-      <div className="card" style={{ borderColor: '#7f1d1d', marginTop: '20px' }}>
-        <h2 className="card-title" style={{ color: '#f87171' }}>
-          ⚠️ منطقة الخطر – حذف الحساب
+      <section className="card" style={{ borderColor: 'rgba(239, 68, 68, 0.3)' }}>
+        <h2 className="card-title" style={{ color: '#F87171' }}>
+          حذف الحساب
         </h2>
-        <p style={{ fontSize: '13px', lineHeight: 1.8, marginBottom: '16px' }}>
-          حذف الحساب سيمسح جميع بياناتك وكلمات مرورك المخزنة نهائياً بشكل لا يمكن استرجاعه.
+        <p style={{ fontSize: '13px', color: 'var(--muted)', lineHeight: 1.7, marginBottom: '16px' }}>
+          حذف الحساب سيمسح جميع بياناتك وكلمات مرورك المخزنة نهائياً ولا يمكن التراجع عنه.
         </p>
         <button
           type="button"
@@ -144,29 +270,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           حذف حسابي نهائياً
         </button>
-      </div>
+      </section>
 
       {showConfirmDelete && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.7)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 999,
-            padding: '16px',
-          }}
-        >
-          <div className="card" style={{ maxWidth: '420px', width: '100%', textAlign: 'center' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#f87171', marginBottom: '12px' }}>
-              ⚠️ تأكيد حذف الحساب نهائياً
+        <div className="flat-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-account-title">
+          <div className="flat-modal-card">
+            <h3 id="delete-account-title" style={{ color: '#F87171' }}>
+              تأكيد حذف الحساب نهائياً
             </h3>
-            <p style={{ fontSize: '14px', color: 'var(--text)', marginBottom: '20px' }}>
-              هل أنت متأكد تماماً من حذف حسابك وكل بياناتك نهائياً؟ سيتم محو جميع كلمات المرور المحفوظة على الفور.
-            </p>
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+            <p>هل أنت متأكد من حذف حسابك وكل بياناتك نهائياً من الخادم؟</p>
+            <div className="flat-modal-actions">
               <button
                 type="button"
                 className="btn btn-danger btn-sm"
