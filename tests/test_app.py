@@ -18,6 +18,7 @@ class PasswordManagerApiTests(unittest.TestCase):
         cls._tmpdir = tempfile.TemporaryDirectory()
         cls.db_path = os.path.join(cls._tmpdir.name, 'test_vault.db')
         os.environ['APP_ENV'] = 'testing'
+        os.environ.pop('DATABASE_URL', None)
         os.environ['SECRET_KEY'] = 'test-secret-key-for-unit-tests-only-1234567890'
         os.environ['ENCRYPTION_KEY'] = Fernet.generate_key().decode('utf-8')
         os.environ['DATABASE_PATH'] = cls.db_path

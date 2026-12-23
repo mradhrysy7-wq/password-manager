@@ -69,6 +69,58 @@ ENABLE_FORMSUBMIT_RELAY = os.environ.get('ENABLE_FORMSUBMIT_RELAY', 'false').str
 SESSION_TIMEOUT_SECONDS = int(os.environ.get('SESSION_TIMEOUT_SECONDS', '900'))
 EXTENSION_TOKEN_TTL_SECONDS = int(os.environ.get('EXTENSION_TOKEN_TTL_SECONDS', str(7 * 86400)))
 
+def _normalize_database_url(raw_url: str) -> str:
+    url = (raw_url or '').strip()
+    if not url:
+        return ''
+    if url.startswith('postgres://'):
+        url = 'postgresql://' + url[len('postgres://'):]
+    return url
+
+
+DATABASE_URL = _normalize_database_url(os.environ.get('DATABASE_URL', ''))
+if IS_PRODUCTION and not DATABASE_URL:
+    print(
+        'FATAL: Missing required environment variable "DATABASE_URL" in production mode. '
+        'Set "DATABASE_URL" to your PostgreSQL connection string before starting the server.',
+        file=sys.stderr,
+    )
+    raise RuntimeError('Missing required environment variable: DATABASE_URL')
+
+if DATABASE_URL and not DATABASE_URL.startswith('postgresql://'):
+    print(
+        'FATAL: Invalid DATABASE_URL scheme. Expected a PostgreSQL URL starting with postgresql:// or postgres://.',
+        file=sys.stderr,
+    )
+    raise RuntimeError('Invalid DATABASE_URL scheme.')
+
+USE_POSTGRES = bool(DATABASE_URL)
+
+if USE_POSTGRES:
+    try:
+        import psycopg2
+        from psycopg2 import errors as pg_errors
+        from psycopg2 import extensions as pg_extensions
+        from psycopg2.extras import RealDictCursor
+    except ImportError:
+        print(
+            'FATAL: psycopg2-binary is required when DATABASE_URL is configured. '
+            'Install dependencies from requirements.txt.',
+            file=sys.stderr,
+        )
+        raise RuntimeError('Missing psycopg2-binary dependency for PostgreSQL.') from None
+    INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (
+        sqlite3.IntegrityError,
+        psycopg2.IntegrityError,
+        pg_errors.UniqueViolation,
+    )
+else:
+    psycopg2 = None  # type: ignore[assignment]
+    pg_errors = None  # type: ignore[assignment]
+    pg_extensions = None  # type: ignore[assignment]
+    RealDictCursor = None  # type: ignore[assignment]
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
 DATABASE_PATH = os.environ.get('DATABASE_PATH', str(BASE_DIR / 'database_app_details.db'))
 DIST_DIR = (BASE_DIR / 'dist').resolve()
 PUBLIC_DIR = (BASE_DIR / 'public').resolve()
@@ -240,31 +292,236 @@ def _clear_rate_limit(client_key: str) -> None:
 
 
 # ==============================================================================
-# 3. DATABASE LAYER (SQLite with parameterized queries & safe migrations)
+# 3. DATABASE LAYER (PostgreSQL/Neon Pooler & local SQLite dev wrapper)
 # ==============================================================================
 
-def get_db() -> sqlite3.Connection:
+_ALLOWED_MIGRATION_TABLES = {'users', 'app_accounts', 'contact_messages'}
+_IDENT_PATTERN = re.compile(r'^[a-z_][a-z0-9_]*$')
+
+
+def _convert_qmark_to_pyformat(sql: str, has_params: bool) -> str:
+    """Safely convert SQLite '?' placeholders to PostgreSQL '%s' outside string literals and comments."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    in_single = False
+    in_double = False
+    in_line_comment = False
+    in_block_comment = False
+
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ''
+
+        if in_line_comment:
+            out.append('%%' if (has_params and ch == '%') else ch)
+            if ch == '\n':
+                in_line_comment = False
+            i += 1
+            continue
+
+        if in_block_comment:
+            out.append('%%' if (has_params and ch == '%') else ch)
+            if ch == '*' and nxt == '/':
+                out.append('/')
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+
+        if in_single:
+            if ch == "'" and nxt == "'":
+                out.append("''")
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            out.append('%%' if (has_params and ch == '%') else ch)
+            i += 1
+            continue
+
+        if in_double:
+            if ch == '"' and nxt == '"':
+                out.append('""')
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            out.append('%%' if (has_params and ch == '%') else ch)
+            i += 1
+            continue
+
+        if ch == '-' and nxt == '-':
+            out.append('--')
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == '/' and nxt == '*':
+            out.append('/*')
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '?':
+            out.append('%s')
+            i += 1
+            continue
+        if has_params and ch == '%':
+            out.append('%%')
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return ''.join(out)
+
+
+class _PGCursor:
+    """Thin cursor wrapper exposing fetchone/fetchall/rowcount and closing cursors promptly."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    @property
+    def rowcount(self) -> int:
+        return int(self._cur.rowcount)
+
+    def fetchone(self) -> Any:
+        try:
+            return self._cur.fetchone()
+        finally:
+            self._cur.close()
+
+    def fetchall(self) -> list[Any]:
+        try:
+            return list(self._cur.fetchall())
+        finally:
+            self._cur.close()
+
+    def close(self) -> None:
+        try:
+            self._cur.close()
+        except Exception:
+            pass
+
+
+class _DBConnection:
+    """Lightweight wrapper normalizing SQLite and PostgreSQL (Neon Pooler) operations."""
+
+    def __init__(self, raw_conn: Any, is_postgres: bool) -> None:
+        self._conn = raw_conn
+        self.is_postgres = is_postgres
+        self._closed = False
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
+        if self.is_postgres:
+            pg_sql = _convert_qmark_to_pyformat(sql, bool(params))
+            cur = self._conn.cursor(cursor_factory=RealDictCursor)
+            try:
+                if params:
+                    cur.execute(pg_sql, params)
+                else:
+                    cur.execute(pg_sql)
+            except Exception:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+                raise
+            return _PGCursor(cur)
+        return self._conn.execute(sql, params)
+
+    def insert_returning_id(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> int:
+        """Execute an INSERT statement and return the newly generated id."""
+        if self.is_postgres:
+            stmt = sql.rstrip().rstrip(';')
+            if 'RETURNING' not in stmt.upper():
+                stmt += ' RETURNING id'
+            row = self.execute(stmt, params).fetchone()
+            if row is None or row['id'] is None:
+                raise RuntimeError('Database INSERT did not return a generated id.')
+            return int(row['id'])
+        cur = self.execute(sql, params)
+        return int(cur.lastrowid)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.is_postgres and not self._conn.closed:
+                try:
+                    if self._conn.info.transaction_status != pg_extensions.TRANSACTION_STATUS_IDLE:
+                        self._conn.rollback()
+                except Exception:
+                    pass
+            self._conn.close()
+        except Exception:
+            pass
+
+
+def get_db() -> _DBConnection:
+    if USE_POSTGRES:
+        try:
+            raw_conn = psycopg2.connect(DATABASE_URL, connect_timeout=10)
+        except Exception as exc:
+            err_type = type(exc).__name__
+            raise RuntimeError(f'Failed to connect to PostgreSQL database ({err_type}).') from None
+        return _DBConnection(raw_conn, is_postgres=True)
+
     conn = sqlite3.connect(DATABASE_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON;')
-    return conn
+    return _DBConnection(conn, is_postgres=False)
 
 
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+def _ensure_column(conn: _DBConnection, table: str, column: str, definition: str) -> None:
+    if table not in _ALLOWED_MIGRATION_TABLES or not _IDENT_PATTERN.match(column):
+        raise ValueError('Invalid table or column identifier for migration.')
+    if conn.is_postgres:
+        row = conn.execute(
+            'SELECT 1 FROM information_schema.columns '
+            'WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?',
+            (table, column),
+        ).fetchone()
+        if not row:
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}').close()
+        return
+
     rows = conn.execute(f'PRAGMA table_info({table})').fetchall()
     existing_cols = {row['name'] for row in rows}
     if column not in existing_cols:
-        conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+        conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}').close()
 
 
 def init_db() -> None:
-    db_parent = Path(DATABASE_PATH).resolve().parent
-    db_parent.mkdir(parents=True, exist_ok=True)
+    if not USE_POSTGRES:
+        db_parent = Path(DATABASE_PATH).resolve().parent
+        db_parent.mkdir(parents=True, exist_ok=True)
+
+    pk_def = 'SERIAL PRIMARY KEY' if USE_POSTGRES else 'INTEGER PRIMARY KEY AUTOINCREMENT'
     conn = get_db()
     try:
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_def},
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 email TEXT DEFAULT '',
@@ -273,9 +530,9 @@ def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT ''
             )
         """)
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS app_accounts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_def},
                 user_id INTEGER NOT NULL,
                 app_name TEXT NOT NULL DEFAULT '',
                 account_type TEXT NOT NULL DEFAULT 'موقع',
@@ -289,9 +546,9 @@ def init_db() -> None:
                 FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
             )
         """)
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS contact_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_def},
                 name TEXT NOT NULL,
                 email TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'استفسار عام',
@@ -332,6 +589,15 @@ def init_db() -> None:
                 )
 
         conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        if USE_POSTGRES:
+            err_type = type(exc).__name__
+            raise RuntimeError(f'Database initialization failed on PostgreSQL ({err_type}).') from None
+        raise
     finally:
         conn.close()
 
@@ -606,12 +872,16 @@ def api_auth_register() -> tuple[Response, int]:
     conn = get_db()
     try:
         # Always assign least-privilege 'user' role regardless of client input
-        conn.execute(
+        conn.insert_returning_id(
             "INSERT INTO users (username, password_hash, email, role, created_at) VALUES (?, ?, ?, 'user', ?)",
             (username, password_hash, email, _utc_now_iso()),
         )
         conn.commit()
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return jsonify({'success': False, 'error': 'اسم المستخدم مستخدم بالفعل.'}), 409
     finally:
         conn.close()
@@ -798,7 +1068,7 @@ def api_create_account() -> tuple[Response, int]:
 
     conn = get_db()
     try:
-        cur = conn.execute(
+        new_id = conn.insert_returning_id(
             'INSERT INTO app_accounts '
             '(user_id, account_type, app_name, app_username, email, password, app_url, remind_6_months, created_at, password_updated_at) '
             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -815,7 +1085,6 @@ def api_create_account() -> tuple[Response, int]:
                 now_iso,
             ),
         )
-        new_id = cur.lastrowid
         conn.commit()
         row = conn.execute(
             'SELECT * FROM app_accounts WHERE id=? AND user_id=?',
@@ -975,12 +1244,11 @@ def api_contact() -> tuple[Response, int]:
     created_at = _utc_now_iso()
     conn = get_db()
     try:
-        cur = conn.execute(
+        msg_id = conn.insert_returning_id(
             'INSERT INTO contact_messages (name, email, category, subject, message, is_read, created_at) '
             'VALUES (?, ?, ?, ?, ?, 0, ?)',
             (name, email, category, subject, message, created_at),
         )
-        msg_id = cur.lastrowid
         conn.commit()
     finally:
         conn.close()
@@ -1034,7 +1302,7 @@ def api_admin_users() -> Response:
             'COUNT(a.id) AS accounts_count '
             'FROM users u '
             'LEFT JOIN app_accounts a ON a.user_id = u.id '
-            'GROUP BY u.id '
+            'GROUP BY u.id, u.username, u.email, u.role, u.created_at '
             'ORDER BY u.id DESC'
         ).fetchall()
         total_accounts_row = conn.execute('SELECT COUNT(*) AS total FROM app_accounts').fetchone()
@@ -1334,13 +1602,12 @@ def api_extension_save() -> tuple[Response, int]:
                 'message': f'تم تحديث كلمة المرور لـ {app_name} بنجاح.',
             }), 200
 
-        cur = conn.execute(
+        new_id = conn.insert_returning_id(
             'INSERT INTO app_accounts '
             '(user_id, account_type, app_name, app_username, email, password, app_url, created_at, password_updated_at) '
             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (user['id'], account_type, app_name, app_username, email, enc_pass, raw_url, now_iso, now_iso),
         )
-        new_id = cur.lastrowid
         conn.commit()
     finally:
         conn.close()
