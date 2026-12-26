@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { ViewState } from '../types';
 import { calculatePasswordStrength } from '../utils/crypto';
-import { cleanStrengthLabel, getStrengthAccent } from '../components/PasswordGeneratorUtility';
+import {
+  PasswordGeneratorUtility,
+  cleanStrengthLabel,
+  getStrengthAccent,
+} from '../components/PasswordGeneratorUtility';
 
 interface AuthViewProps {
   onLogin: (username: string, password: string) => Promise<{ success: boolean; message: string }>;
@@ -195,6 +199,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   </span>
                 )}
               </div>
+              <PasswordGeneratorUtility onApplyPassword={pwd => setRegPass(pwd)} />
               <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                   id="re-pass"
