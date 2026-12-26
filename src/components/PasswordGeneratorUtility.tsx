@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Check, Copy, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   generateSecurePassword,
   calculatePasswordStrength,
   PasswordGeneratorOptions,
 } from '../utils/crypto';
+
+const DEFAULT_GENERATOR_OPTIONS: Required<PasswordGeneratorOptions> = {
+  length: 16,
+  includeUppercase: true,
+  includeLowercase: true,
+  includeNumbers: true,
+  includeSymbols: true,
+};
 
 export function cleanStrengthLabel(label: string): string {
   return label.replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
@@ -30,14 +38,18 @@ export const PasswordGeneratorUtility: React.FC<PasswordGeneratorUtilityProps> =
   embedded = false,
 }) => {
   const [isOpen, setIsOpen] = useState(initialIsOpen || embedded);
-  const [length, setLength] = useState(16);
-  const [includeUppercase, setIncludeUppercase] = useState(true);
-  const [includeLowercase, setIncludeLowercase] = useState(true);
-  const [includeNumbers, setIncludeNumbers] = useState(true);
-  const [includeSymbols, setIncludeSymbols] = useState(true);
+  const [length, setLength] = useState(DEFAULT_GENERATOR_OPTIONS.length);
+  const [includeUppercase, setIncludeUppercase] = useState(DEFAULT_GENERATOR_OPTIONS.includeUppercase);
+  const [includeLowercase, setIncludeLowercase] = useState(DEFAULT_GENERATOR_OPTIONS.includeLowercase);
+  const [includeNumbers, setIncludeNumbers] = useState(DEFAULT_GENERATOR_OPTIONS.includeNumbers);
+  const [includeSymbols, setIncludeSymbols] = useState(DEFAULT_GENERATOR_OPTIONS.includeSymbols);
 
-  const [generatedPassword, setGeneratedPassword] = useState('');
+  // Kept strictly in React memory; regenerated freshly via Web Crypto on every page load/refresh
+  const [generatedPassword, setGeneratedPassword] = useState<string>(() =>
+    generateSecurePassword(DEFAULT_GENERATOR_OPTIONS)
+  );
   const [copied, setCopied] = useState(false);
+  const hasMountedRef = useRef(false);
 
   const handleGenerate = useCallback(() => {
     const opts: PasswordGeneratorOptions = {
@@ -47,14 +59,28 @@ export const PasswordGeneratorUtility: React.FC<PasswordGeneratorUtilityProps> =
       includeNumbers,
       includeSymbols,
     };
-    const pwd = generateSecurePassword(opts);
-    setGeneratedPassword(pwd);
+    setGeneratedPassword(generateSecurePassword(opts));
+    setCopied(false);
   }, [length, includeUppercase, includeLowercase, includeNumbers, includeSymbols]);
 
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     if (isOpen || embedded) {
       handleGenerate();
     }
+  }, [isOpen, embedded, handleGenerate]);
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && (isOpen || embedded)) {
+        handleGenerate();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
   }, [isOpen, embedded, handleGenerate]);
 
   const handleCopy = async () => {
